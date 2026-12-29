@@ -31,6 +31,7 @@ Crenel/
 │       └── overview-bar-reference.png        # Reference Overview bar layout
 ├── docs/
 │   ├── crenel-core-master-plan.md            # Stage 1 Master Plan (BYOK Antigravity-like Core)
+│   ├── team-workflow-and-day1-tasks.md       # 2-person parallel workflow, branches & Day 1 tasks
 │   ├── antigravity-research.md               # Baseline research of Antigravity Desktop App
 │   ├── architecture-plan.md                  # Stage 2 Security Platform vision
 │   └── leveled-development-plan.md           # Stage 2 Kali Security roadmap
@@ -42,11 +43,13 @@ Crenel/
 
 1. **[Stage 1 Master Plan — Crenel Core (`docs/crenel-core-master-plan.md`)](./docs/crenel-core-master-plan.md)**
    - Complete **Antigravity-like desktop app** plan first using **BYOK LLM API keys** (**OpenAI/Codex, Anthropic Claude, Google Gemini, DeepSeek, OpenRouter, Custom OpenAI-compat, and local Ollama**), Tauri v2 + React/TS + Rust `creneld` + SQLite, full UI wireframes, dual brand themes, OS sandbox, and **Level 0 → Level 5** roadmap — built with clean seams for Stage 2 security features.
-2. **[Baseline Research (`docs/antigravity-research.md`)](./docs/antigravity-research.md)**
+2. **[2-Person Team Plan & Day 1 Tasks (`docs/team-workflow-and-day1-tasks.md`)](./docs/team-workflow-and-day1-tasks.md)**
+   - Git branching & Team Lead PR review workflow, parallel Level 0–5 ownership split, and exact Day 1 checklists for both developers (`feat/l0-core-foundation` & `feat/l0-desktop-ui-shell`).
+3. **[Baseline Research (`docs/antigravity-research.md`)](./docs/antigravity-research.md)**
    - Deep-dive research report on the Google Antigravity Desktop App (features, UI, settings, architecture, memory, communication, security/privacy, labeled `CONFIRMED` / `INFERRED` / `UNKNOWN`).
-3. **[Stage 2 Architecture Plan (`docs/architecture-plan.md`)](./docs/architecture-plan.md)**
+4. **[Stage 2 Architecture Plan (`docs/architecture-plan.md`)](./docs/architecture-plan.md)**
    - Full **Crenel Security Edition** vision (Go Tool Fabric, 200–400 offensive & defensive tools, domain auto-selection profiles, hardened plugins/skills, non-LLM scope/egress enforcement).
-4. **[Stage 2 Leveled Development Plan (`docs/leveled-development-plan.md`)](./docs/leveled-development-plan.md)**
+5. **[Stage 2 Leveled Development Plan (`docs/leveled-development-plan.md`)](./docs/leveled-development-plan.md)**
    - Kali Linux security expansion roadmap, **Overview bar** spec, and Burp-lite **`Proxy & Repeater`** design.
 
 ---
