@@ -29,19 +29,25 @@ Crenel/
 │   │   └── crenel-logo-preview.png           # Side-by-side Dark vs Light preview
 │   └── references/
 │       └── overview-bar-reference.png        # Reference Overview bar layout
-└── docs/
-    ├── architecture-plan.md                  # Full system architecture & tech stack
-    └── leveled-development-plan.md           # Level 0 → Level 6 Kali Linux build plan
+├── docs/
+│   ├── crenel-core-master-plan.md            # Stage 1 Master Plan (BYOK Antigravity-like Core)
+│   ├── antigravity-research.md               # Baseline research of Antigravity Desktop App
+│   ├── architecture-plan.md                  # Stage 2 Security Platform vision
+│   └── leveled-development-plan.md           # Stage 2 Kali Security roadmap
 ```
 
 ---
 
 ## Planning Documents
 
-1. **[Architecture & Engineering Plan (`docs/architecture-plan.md`)](./docs/architecture-plan.md)**
-   - Rust + Go + TypeScript/Tauri v2 + Python stack, 3-tier dynamic registry for 200–400 tools, auto-selection profiles, hardened plugins/skills/rules/hooks, multi-agent roles, BYOK LLM router, non-LLM scope/egress enforcement, encrypted storage, and 5-layer memory.
-2. **[Leveled Development Plan (`docs/leveled-development-plan.md`)](./docs/leveled-development-plan.md)**
-   - **Level 0 → Level 6** roadmap, **Overview bar** spec (`Review`, `Files`, `Terminal`, `Browser`, **`Proxy & Repeater` Burp-lite**, `Plugins >`, `Subagents`, `Background Tasks`, `Artifacts`), Go MITM Proxy design, and **Kali Linux–first** Day-1 dev setup.
+1. **[Stage 1 Master Plan — Crenel Core (`docs/crenel-core-master-plan.md`)](./docs/crenel-core-master-plan.md)**
+   - Complete **Antigravity-like desktop app** plan first using **BYOK LLM API keys** (**OpenAI/Codex, Anthropic Claude, Google Gemini, DeepSeek, OpenRouter, Custom OpenAI-compat, and local Ollama**), Tauri v2 + React/TS + Rust `creneld` + SQLite, full UI wireframes, dual brand themes, OS sandbox, and **Level 0 → Level 5** roadmap — built with clean seams for Stage 2 security features.
+2. **[Baseline Research (`docs/antigravity-research.md`)](./docs/antigravity-research.md)**
+   - Deep-dive research report on the Google Antigravity Desktop App (features, UI, settings, architecture, memory, communication, security/privacy, labeled `CONFIRMED` / `INFERRED` / `UNKNOWN`).
+3. **[Stage 2 Architecture Plan (`docs/architecture-plan.md`)](./docs/architecture-plan.md)**
+   - Full **Crenel Security Edition** vision (Go Tool Fabric, 200–400 offensive & defensive tools, domain auto-selection profiles, hardened plugins/skills, non-LLM scope/egress enforcement).
+4. **[Stage 2 Leveled Development Plan (`docs/leveled-development-plan.md`)](./docs/leveled-development-plan.md)**
+   - Kali Linux security expansion roadmap, **Overview bar** spec, and Burp-lite **`Proxy & Repeater`** design.
 
 ---
 
