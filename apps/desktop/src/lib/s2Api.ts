@@ -391,3 +391,50 @@ export const getMermaidReport = async () => {
   return res.text();
 };
 
+// --- Stage 2 S3: Scanner Ingest & 3-Tier Tool Router ---
+
+export interface IngestResult {
+  format: string;
+  parsed: number;
+  created: number;
+  deduplicated: number;
+  findings: FindingRecord[];
+}
+
+export interface RoutedToolManifest {
+  score: number;
+  id: string;
+  name: string;
+  binary: string;
+  category: string;
+  risk_tier: RiskTier;
+  profiles: string[];
+  tags: string[];
+  parser: string;
+  description: string;
+  example_args: string;
+}
+
+export interface RouterSearchResult {
+  category_index: Record<string, number>;
+  matched_total: number;
+  tools: RoutedToolManifest[];
+}
+
+export const ingestFindings = (format: string, payload: string) =>
+  req<IngestResult>("/api/s2/findings/ingest", {
+    method: "POST",
+    body: JSON.stringify({ format, payload }),
+  });
+
+export const searchToolRouter = (payload: {
+  query: string;
+  profile?: string;
+  max_risk?: RiskTier;
+  limit?: number;
+}) =>
+  req<RouterSearchResult>("/api/s2/router/search", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+

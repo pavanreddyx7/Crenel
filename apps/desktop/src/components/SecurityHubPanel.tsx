@@ -20,21 +20,25 @@ import {
   getGraph,
   getMarkdownReport,
   getMermaidReport,
+  ingestFindings,
   listAgentPresets,
   listProfiles,
   patchFindingStatus,
   sarifReportUrl,
+  searchToolRouter,
   suggestProfiles,
   upsertAsset,
   type FindingRecord,
   type GraphSnapshot,
   type ProfileSuggestion,
+  type RiskTier,
+  type RouterSearchResult,
   type SecurityAgentPreset,
   type SecurityProfile,
 } from "../lib/s2Api";
 import { spawnSubagent } from "../lib/l4Api";
 
-type HubTab = "findings" | "graph" | "profiles" | "reports";
+type HubTab = "findings" | "graph" | "profiles" | "router" | "reports";
 
 function sevColor(sev: string): string {
   switch (sev) {
@@ -85,6 +89,14 @@ export function SecurityHubPanel({
   const [rel, setRel] = React.useState("exposes");
   const [dstLabel, setDstLabel] = React.useState("Weak JWT");
 
+  // S3: Scanner ingest & 3-tier tool router
+  const [ingestOpen, setIngestOpen] = React.useState(false);
+  const [ingestFmt, setIngestFmt] = React.useState("auto");
+  const [ingestPayload, setIngestPayload] = React.useState("");
+  const [routerQ, setRouterQ] = React.useState("fintech jwt secrets");
+  const [routerMaxRisk, setRouterMaxRisk] = React.useState<RiskTier>("active_safe");
+  const [routerRes, setRouterRes] = React.useState<RouterSearchResult | null>(null);
+
   const flash = (m: string) => {
     setNotice(m);
     window.setTimeout(() => setNotice(null), 2800);
@@ -116,7 +128,17 @@ export function SecurityHubPanel({
         .then(setReportMd)
         .catch((e) => setErr(String(e)));
     }
-  }, [tab, selectedProfile, graph.findings.length, graph.edges.length]);
+    if (tab === "router") {
+      void searchToolRouter({
+        query: routerQ,
+        profile: selectedProfile,
+        max_risk: routerMaxRisk,
+        limit: 12,
+      })
+        .then(setRouterRes)
+        .catch((e) => setErr(String(e)));
+    }
+  }, [tab, selectedProfile, routerQ, routerMaxRisk, graph.findings.length, graph.edges.length]);
 
   const handleAddFinding = async () => {
     if (!fTitle.trim()) return;
@@ -246,8 +268,9 @@ export function SecurityHubPanel({
         {(
           [
             ["findings", `Findings (${graph.findings.length})`],
-            ["graph", `Attack Graph (${graph.edges.length})`],
-            ["profiles", "Profiles & Agents"],
+            ["graph", `Graph (${graph.edges.length})`],
+            ["profiles", "Profiles"],
+            ["router", "Router"],
             ["reports", "Reports"],
           ] as const
         ).map(([id, label]) => (
@@ -323,7 +346,59 @@ export function SecurityHubPanel({
               >
                 <Plus className="h-3 w-3" /> Add
               </button>
+              <button
+                type="button"
+                onClick={() => setIngestOpen((v) => !v)}
+                className="rounded px-2 py-1 text-[10.5px]"
+                style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
+              >
+                Ingest
+              </button>
             </div>
+            {ingestOpen && (
+              <div className="space-y-1.5 rounded-lg p-2" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={ingestFmt}
+                    onChange={(e) => setIngestFmt(e.target.value)}
+                    className="rounded px-1.5 py-0.5 text-[11px] outline-none"
+                    style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                  >
+                    <option value="auto">Auto-detect</option>
+                    <option value="sarif">SARIF v2.1.0</option>
+                    <option value="nuclei">Nuclei JSONL</option>
+                    <option value="semgrep">Semgrep JSON</option>
+                    <option value="gitleaks">Gitleaks JSON</option>
+                    <option value="trivy">Trivy JSON</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void ingestFindings(ingestFmt, ingestPayload)
+                        .then((r) => {
+                          flash(`Ingested ${r.format}: ${r.created} new, ${r.deduplicated} dup skipped`);
+                          setIngestPayload("");
+                          setIngestOpen(false);
+                          return refresh();
+                        })
+                        .catch((e) => setErr(String(e)))
+                    }
+                    className="rounded px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    Parse & Ingest
+                  </button>
+                </div>
+                <textarea
+                  rows={4}
+                  value={ingestPayload}
+                  onChange={(e) => setIngestPayload(e.target.value)}
+                  placeholder="Paste SARIF, Nuclei JSONL, Semgrep, Gitleaks, or Trivy JSON output (Gitleaks secrets are auto-masked)..."
+                  className="w-full rounded p-1.5 font-mono text-[10.5px] outline-none"
+                  style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
@@ -526,6 +601,74 @@ export function SecurityHubPanel({
               ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {tab === "router" && (
+        <div className="flex flex-1 flex-col gap-2 overflow-hidden p-3">
+          <div className="flex gap-1.5">
+            <input
+              value={routerQ}
+              onChange={(e) => setRouterQ(e.target.value)}
+              placeholder="Search catalog (e.g. jwt secrets iac k8s)..."
+              className="flex-1 rounded px-2 py-1 text-[11.5px] outline-none"
+              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+            />
+            <select
+              value={routerMaxRisk}
+              onChange={(e) => setRouterMaxRisk(e.target.value as RiskTier)}
+              className="rounded px-1.5 py-1 text-[11px] outline-none"
+              style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
+            >
+              <option value="passive">max: passive</option>
+              <option value="active_safe">max: active_safe</option>
+              <option value="intrusive">max: intrusive</option>
+              <option value="exploit_verify">max: exploit_verify</option>
+            </select>
+          </div>
+          {routerRes && (
+            <>
+              <div className="flex flex-wrap gap-1">
+                {Object.entries(routerRes.category_index).map(([cat, count]) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setRouterQ(cat)}
+                    className="rounded px-1.5 py-0.5 font-mono text-[9.5px]"
+                    style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+                  >
+                    {cat} ({count})
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                Showing top {routerRes.tools.length} of {routerRes.matched_total} matched (profile: {selectedProfile})
+              </div>
+              <div className="flex-1 space-y-1.5 overflow-y-auto">
+                {routerRes.tools.map((t) => (
+                  <div key={t.id} className="rounded-lg p-2" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                        {t.name}{" "}
+                        <span className="font-mono text-[9.5px]" style={{ color: "var(--text-muted)" }}>
+                          [{t.category} · {t.risk_tier}]
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px]" style={{ color: "var(--accent)" }}>
+                        score {t.score.toFixed(1)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-secondary)" }}>{t.description}</p>
+                    {t.parser && (
+                      <div className="mt-0.5 font-mono text-[9.5px]" style={{ color: "var(--text-muted)" }}>
+                        parser: {t.parser} · {t.example_args}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
 

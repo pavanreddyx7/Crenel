@@ -8,8 +8,8 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use crenel_dlp::redact;
 use crenel_sec::{
-    builtin_agent_presets, builtin_profiles, suggest_profile, to_markdown_report, to_mermaid_graph,
-    to_sarif,
+    builtin_agent_presets, builtin_profiles, parsers, router, suggest_profile, to_markdown_report,
+    to_mermaid_graph, to_sarif,
 };
 use crenel_storage::NewFindingInput;
 use serde::Deserialize;
@@ -33,6 +33,10 @@ pub fn routes() -> Router<Arc<DaemonState>> {
             patch(handle_patch_finding).delete(handle_delete_finding),
         )
         .route("/api/s2/proxy/save-finding", post(handle_proxy_save_finding))
+        // S3: Scanner Output Ingest + 3-Tier Dynamic Tool Router
+        .route("/api/s2/findings/ingest", post(handle_ingest_findings))
+        .route("/api/s2/router/categories", get(handle_router_categories))
+        .route("/api/s2/router/search", post(handle_router_search))
         // Asset & Attack-Path Graph
         .route("/api/s2/graph", get(handle_graph))
         .route("/api/s2/assets", post(handle_upsert_asset))
@@ -342,4 +346,100 @@ async fn handle_report_mermaid(
         [("content-type", "text/plain; charset=utf-8")],
         mmd,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct IngestReq {
+    #[serde(default = "default_auto")]
+    format: String,
+    payload: String,
+}
+
+fn default_auto() -> String {
+    "auto".into()
+}
+
+async fn handle_ingest_findings(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<IngestReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (detected_format, items) =
+        parsers::parse_auto(&req.format, &req.payload).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let parsed = items.len();
+    let mut created = 0usize;
+    let mut deduplicated = 0usize;
+    let mut saved = Vec::new();
+    for item in items {
+        let (rec, is_new) = state.storage.upsert_finding(item).map_err(db_err)?;
+        if is_new {
+            created += 1;
+        } else {
+            deduplicated += 1;
+        }
+        saved.push(rec);
+    }
+    let _ = state.audit.append(
+        "user",
+        "scanner_output_ingested",
+        &serde_json::json!({
+            "format": detected_format,
+            "parsed": parsed,
+            "created": created,
+            "deduplicated": deduplicated
+        }),
+    );
+    Ok(Json(serde_json::json!({
+        "format": detected_format,
+        "parsed": parsed,
+        "created": created,
+        "deduplicated": deduplicated,
+        "findings": saved
+    })))
+}
+
+fn resolve_catalog_dir() -> std::path::PathBuf {
+    if let Ok(custom) = std::env::var("CRENEL_CATALOG_DIR") {
+        return std::path::PathBuf::from(custom);
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if cwd.join("catalog").is_dir() {
+        return cwd.join("catalog");
+    }
+    std::path::PathBuf::from("/home/x7/Desktop/project/Crenel-latest/catalog")
+}
+
+async fn handle_router_categories() -> Json<serde_json::Value> {
+    let cat = router::load_catalog(&resolve_catalog_dir());
+    Json(serde_json::json!({
+        "total_tools": cat.len(),
+        "categories": router::category_index(&cat)
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RouterSearchReq {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    max_risk: Option<String>,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_limit() -> usize {
+    12
+}
+
+async fn handle_router_search(Json(req): Json<RouterSearchReq>) -> Json<serde_json::Value> {
+    let cat = router::load_catalog(&resolve_catalog_dir());
+    let resp = router::route_tools(
+        &cat,
+        &req.query,
+        req.profile.as_deref(),
+        req.max_risk.as_deref(),
+        req.limit,
+    );
+    Json(serde_json::to_value(resp).unwrap_or_default())
 }

@@ -6,6 +6,9 @@ use crenel_scope::RiskTier;
 use crenel_storage::{FindingRecord, GraphEdge};
 use serde::{Deserialize, Serialize};
 
+pub mod parsers;
+pub mod router;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityProfile {
     pub id: String,
