@@ -22,26 +22,61 @@ import {
   AlertTriangle,
   KeyRound,
   Lock,
+  Search,
+  Pin,
+  Star,
+  Archive,
+  Trash2,
+  Pencil,
+  GitFork,
+  FolderPlus,
+  FileJson,
+  Minimize2,
+  Paperclip,
+  BookmarkPlus,
+  Slash,
+  AtSign,
+  X,
 } from "lucide-react";
 import {
+  compactConversation,
+  createArtifact,
+  createConversation,
+  createProject,
+  deleteArtifact,
+  deleteConversation,
+  forkConversation,
   getHealth,
   getModels,
   getProviders,
   getSettings,
   getUsage,
+  listArtifacts,
+  listConversations,
+  listMessages,
+  listProjects,
+  patchArtifactStatus,
+  patchConversation,
   putSettings,
   stopStream,
   streamChat,
   type AppSettings,
-  type ChatTurn,
+  type ArtifactRecord,
+  type AttachmentMeta,
+  type Conversation,
   type EffortLevel,
   type HealthStatus,
+  type MessageRecord,
   type ModelCatalogItem,
+  type Project,
   type ProviderConfig,
   type ProviderId,
   type UsageSummary,
 } from "./lib/api";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { MarkdownView } from "./components/MarkdownView";
+import { ArtifactDrawer } from "./components/ArtifactDrawer";
+import { TranscriptDrawer } from "./components/TranscriptDrawer";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
@@ -57,12 +92,42 @@ const DEFAULT_SETTINGS: AppSettings = {
   daily_budget_cap_usd: 20,
 };
 
+const SLASH_ITEMS = [
+  { cmd: "/compact", desc: "Compact older messages into a summary checkpoint" },
+  { cmd: "/plan", desc: "Ask the model to draft a step-by-step plan" },
+  { cmd: "/new", desc: "Start a new conversation" },
+  { cmd: "/settings", desc: "Open Models & API Keys settings" },
+  { cmd: "/theme", desc: "Toggle Dark (Crimson) / Light (Obsidian Teal)" },
+];
+
 export function App() {
   const [settings, setSettings] = React.useState<AppSettings>(DEFAULT_SETTINGS);
   const [health, setHealth] = React.useState<HealthStatus | null>(null);
   const [providers, setProviders] = React.useState<ProviderConfig[]>([]);
   const [models, setModels] = React.useState<ModelCatalogItem[]>([]);
   const [usage, setUsage] = React.useState<UsageSummary | null>(null);
+
+  const [projects, setProjects] = React.useState<Project[]>([]);
+  const [selectedProjId, setSelectedProjId] = React.useState<string | null>(null);
+  const [addingProj, setAddingProj] = React.useState(false);
+  const [projName, setProjName] = React.useState("");
+  const [projPath, setProjPath] = React.useState("");
+
+  const [conversations, setConversations] = React.useState<Conversation[]>([]);
+  const [activeConvId, setActiveConvId] = React.useState<string | null>(() =>
+    localStorage.getItem("crenel:lastConvId")
+  );
+  const [messages, setMessages] = React.useState<MessageRecord[]>([]);
+  const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
+  const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
+  const [transcriptOpen, setTranscriptOpen] = React.useState(false);
+
+  const [searchQ, setSearchQ] = React.useState("");
+  const [showArchived, setShowArchived] = React.useState(false);
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [editTitle, setEditTitle] = React.useState("");
+  const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const [paletteQ, setPaletteQ] = React.useState("");
 
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
   const [overviewOpen, setOverviewOpen] = React.useState(true);
@@ -72,28 +137,52 @@ export function App() {
   const [effort, setEffort] = React.useState<EffortLevel>("medium");
   const [useFallback, setUseFallback] = React.useState(true);
 
-  const [turns, setTurns] = React.useState<ChatTurn[]>([]);
   const [input, setInput] = React.useState("");
+  const [attachments, setAttachments] = React.useState<AttachmentMeta[]>([]);
+  const [slashOpen, setSlashOpen] = React.useState(false);
+  const [mentionOpen, setMentionOpen] = React.useState(false);
   const [streaming, setStreaming] = React.useState(false);
+  const [streamText, setStreamText] = React.useState("");
+  const [streamThought, setStreamThought] = React.useState("");
+  const [streamErr, setStreamErr] = React.useState<{ code: string; message: string } | null>(null);
+  const [streamDlp, setStreamDlp] = React.useState<number>(0);
   const [openThoughts, setOpenThoughts] = React.useState<Record<string, boolean>>({});
+
   const abortRef = React.useRef<AbortController | null>(null);
   const modelSelectRef = React.useRef<HTMLSelectElement>(null);
+  const fileRef = React.useRef<HTMLInputElement>(null);
   const bottomRef = React.useRef<HTMLDivElement>(null);
+
+  const refreshConvs = React.useCallback(async () => {
+    try {
+      setConversations(
+        await listConversations({
+          includeArchived: showArchived,
+          projectId: selectedProjId,
+          q: searchQ,
+        })
+      );
+    } catch {
+      // Offline
+    }
+  }, [showArchived, selectedProjId, searchQ]);
 
   const loadAll = React.useCallback(async () => {
     try {
-      const [h, s, p, m, u] = await Promise.all([
+      const [h, s, p, m, u, projs] = await Promise.all([
         getHealth(),
         getSettings(),
         getProviders(),
         getModels(),
         getUsage(),
+        listProjects(),
       ]);
       setHealth(h);
       setSettings(s);
       setProviders(p);
       setModels(m);
       setUsage(u);
+      setProjects(projs);
       setProviderId(s.default_provider);
       setModel(s.default_model);
       setEffort(s.default_effort);
@@ -107,14 +196,37 @@ export function App() {
   }, [loadAll]);
 
   React.useEffect(() => {
-    document.documentElement.setAttribute("data-theme", settings.theme === "light" ? "light" : "dark");
+    void refreshConvs();
+  }, [refreshConvs]);
+
+  React.useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-theme",
+      settings.theme === "light" ? "light" : "dark"
+    );
   }, [settings.theme]);
+
+  // Persist & auto-resume active conversation
+  React.useEffect(() => {
+    if (activeConvId) localStorage.setItem("crenel:lastConvId", activeConvId);
+    else localStorage.removeItem("crenel:lastConvId");
+    setActiveArtId(null);
+    setTranscriptOpen(false);
+    setStreamErr(null);
+    if (!activeConvId) {
+      setMessages([]);
+      setArtifacts([]);
+      return;
+    }
+    void listMessages(activeConvId).then(setMessages).catch(() => setMessages([]));
+    void listArtifacts(activeConvId).then(setArtifacts).catch(() => setArtifacts([]));
+  }, [activeConvId]);
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [turns, streaming]);
+  }, [messages.length, streamText, streamThought]);
 
-  // Shortcuts: Ctrl+B, Ctrl+Alt+O, Ctrl+Shift+T, Ctrl+/, Ctrl+,
+  // Shortcuts: Ctrl+B, Ctrl+Alt+O, Ctrl+Shift+T, Ctrl+K, Ctrl+/, Ctrl+,
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
@@ -128,6 +240,10 @@ export function App() {
         const next: AppSettings = { ...settings, theme: settings.theme === "dark" ? "light" : "dark" };
         setSettings(next);
         void putSettings(next);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteQ("");
+        setPaletteOpen((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         setView("settings");
@@ -135,6 +251,10 @@ export function App() {
         e.preventDefault();
         setView("chat");
         modelSelectRef.current?.focus();
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setSlashOpen(false);
+        setMentionOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -146,30 +266,90 @@ export function App() {
     try {
       await putSettings(next);
     } catch {
-      // Daemon offline
+      // Offline
     }
   };
 
-  const handleSend = async () => {
-    const text = input.trim();
+  const handleCompact = async () => {
+    if (!activeConvId) return;
+    const res = await compactConversation(activeConvId);
+    if (res.compacted) {
+      setMessages(await listMessages(activeConvId));
+    }
+  };
+
+  const handleSend = async (rawOverride?: string) => {
+    const text = (rawOverride ?? input).trim();
+    if (text === "/compact") {
+      setInput("");
+      await handleCompact();
+      return;
+    }
+    if (text === "/new") {
+      setInput("");
+      setActiveConvId(null);
+      setView("chat");
+      return;
+    }
+    if (text === "/settings") {
+      setInput("");
+      setView("settings");
+      return;
+    }
+    if (text === "/theme") {
+      setInput("");
+      await updateSettings({ ...settings, theme: settings.theme === "dark" ? "light" : "dark" });
+      return;
+    }
     if (!text || streaming) return;
+
+    let cid = activeConvId;
+    if (!cid) {
+      try {
+        const created = await createConversation({
+          title: "New Conversation",
+          project_id: selectedProjId,
+          provider_id: providerId,
+          model_id: model,
+          effort,
+        });
+        cid = created.id;
+        setActiveConvId(cid);
+        setConversations((prev) => [created, ...prev]);
+      } catch {
+        return;
+      }
+    }
+
+    const usedAttachments = [...attachments];
     setInput("");
+    setAttachments([]);
+    setSlashOpen(false);
+    setMentionOpen(false);
     setView("chat");
-
-    const userTurn: ChatTurn = { id: `u-${Date.now()}`, role: "user", content: text };
-    const assistantId = `a-${Date.now()}`;
-    const assistantTurn: ChatTurn = {
-      id: assistantId,
-      role: "assistant",
-      content: "",
-      thought: "",
-      provider_id: providerId,
-      model,
-    };
-
-    const history = [...turns, userTurn].map((t) => ({ role: t.role, content: t.content }));
-    setTurns((prev) => [...prev, userTurn, assistantTurn]);
+    setStreamErr(null);
+    setStreamDlp(0);
+    setStreamText("");
+    setStreamThought("");
     setStreaming(true);
+
+    // Optimistic user bubble
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `tmp-${Date.now()}`,
+        conv_id: cid!,
+        seq: prev.length,
+        role: "user",
+        content: text,
+        attachments: usedAttachments,
+        compacted: false,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_usd: 0,
+        created_at: Date.now(),
+      },
+    ]);
 
     const ac = new AbortController();
     abortRef.current = ac;
@@ -177,68 +357,66 @@ export function App() {
     try {
       await streamChat(
         {
-          session_id: "default",
+          conv_id: cid,
+          session_id: cid,
           provider_id: providerId,
           model,
           effort,
-          messages: history,
+          messages: [{ role: "user", content: text }],
+          attachments: usedAttachments,
           use_fallback: useFallback,
         },
         {
-          onDlp: (info) =>
-            setTurns((prev) =>
-              prev.map((t) => (t.id === assistantId ? { ...t, dlp_redactions: info.redactions } : t))
-            ),
-          onFallback: (info) =>
-            setTurns((prev) =>
-              prev.map((t) =>
-                t.id === assistantId
-                  ? { ...t, fallback_from: t.provider_id, provider_id: info.provider_id, model: info.model }
-                  : t
-              )
-            ),
-          onThought: (delta) =>
-            setTurns((prev) =>
-              prev.map((t) => (t.id === assistantId ? { ...t, thought: (t.thought ?? "") + delta } : t))
-            ),
-          onText: (delta) =>
-            setTurns((prev) =>
-              prev.map((t) => (t.id === assistantId ? { ...t, content: t.content + delta } : t))
-            ),
-          onUsage: (u) =>
-            setTurns((prev) =>
-              prev.map((t) =>
-                t.id === assistantId
-                  ? { ...t, cost_usd: u.estimated_cost_usd, tokens: { in: u.input_tokens, out: u.output_tokens } }
-                  : t
-              )
-            ),
-          onError: (err) =>
-            setTurns((prev) => prev.map((t) => (t.id === assistantId ? { ...t, error: err } : t))),
+          onDlp: (info) => setStreamDlp(info.redactions),
+          onThought: (d) => setStreamThought((p) => p + d),
+          onText: (d) => setStreamText((p) => p + d),
+          onError: (err) => setStreamErr(err),
         },
         ac.signal
       );
     } catch (e) {
       if (!ac.signal.aborted) {
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === assistantId ? { ...t, error: { code: "network_error", message: String(e) } } : t
-          )
-        );
+        setStreamErr({ code: "network_error", message: String(e) });
       }
     } finally {
       setStreaming(false);
+      setStreamText("");
+      setStreamThought("");
       abortRef.current = null;
+      void listMessages(cid).then(setMessages).catch(() => {});
+      void refreshConvs();
       void getUsage().then(setUsage).catch(() => {});
     }
   };
 
+  const handleSaveAsArtifact = async (msg: MessageRecord) => {
+    if (!activeConvId) return;
+    const title = msg.content.split("\n")[0].replace(/^#+\s*/, "").slice(0, 42) || "Saved Artifact";
+    const kind = msg.content.includes("```mermaid") ? "mermaid" : "markdown";
+    const art = await createArtifact({
+      conv_id: activeConvId,
+      title,
+      kind,
+      content: msg.content,
+      request_feedback: true,
+    });
+    setArtifacts((prev) => [art, ...prev]);
+    setTranscriptOpen(false);
+    setActiveArtId(art.id);
+    setOverviewOpen(true);
+  };
+
+  const totalTokens = messages.reduce((s, m) => s + m.input_tokens + m.output_tokens, 0);
+  const ctxPct = Math.min(100, Math.round((totalTokens / 128_000) * 100));
+  const activeArtifact = artifacts.find((a) => a.id === activeArtId) ?? null;
   const logoSrc =
     settings.theme === "light"
       ? "/logos/crenel-light-obsidian-teal.png"
       : "/logos/crenel-dark-crimson-red.png";
 
-  const selectedKey = `${providerId}::${model}`;
+  const filteredPalette = conversations.filter((c) =>
+    c.title.toLowerCase().includes(paletteQ.toLowerCase())
+  );
 
   return (
     <div
@@ -248,63 +426,250 @@ export function App() {
       {/* Left Sidebar */}
       {sidebarOpen && (
         <aside
-          className="flex h-full w-60 shrink-0 flex-col border-r"
+          className="flex h-full w-64 shrink-0 flex-col border-r"
           style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
         >
-          <div
-            className="flex h-11 items-center gap-2 border-b px-3"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
+          <div className="flex h-11 items-center gap-2 border-b px-3" style={{ borderColor: "var(--border-subtle)" }}>
             <img src={logoSrc} alt="Crenel" className="h-6 w-6 rounded-md" />
             <span className="text-[14px] font-bold tracking-tight">Crenel</span>
             <span
               className="ml-auto rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
               style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
             >
-              L1
+              L2
             </span>
           </div>
 
-          <div className="p-2.5">
+          <div className="space-y-1.5 p-2.5">
             <button
               type="button"
               onClick={() => {
-                setTurns([]);
+                setActiveConvId(null);
                 setView("chat");
               }}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold text-white"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              <Plus className="h-4 w-4" />
-              <span>New Conversation</span>
+              <Plus className="h-4 w-4" /> New Conversation
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPaletteQ("");
+                setPaletteOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="flex-1 text-left">Search chats...</span>
+              <kbd className="font-mono text-[10px]">Ctrl+K</kbd>
             </button>
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto px-2.5 text-[12.5px]">
-            <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Providers
-            </div>
-            {providers.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setView("settings")}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <span className="truncate">{p.display_name}</span>
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: p.has_key ? "var(--status-ok)" : "var(--text-muted)" }}
-                />
+          {/* Projects */}
+          <div className="px-2.5 pb-2">
+            <div className="mb-1 flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                Projects
+              </span>
+              <button type="button" onClick={() => setAddingProj((v) => !v)} style={{ color: "var(--text-muted)" }}>
+                <FolderPlus className="h-3.5 w-3.5" />
               </button>
-            ))}
+            </div>
+            {addingProj && (
+              <div className="mb-2 space-y-1 rounded-lg p-2" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+                <input
+                  value={projName}
+                  onChange={(e) => setProjName(e.target.value)}
+                  placeholder="Project name"
+                  className="w-full rounded px-2 py-1 text-[11.5px] outline-none"
+                  style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}
+                />
+                <input
+                  value={projPath}
+                  onChange={(e) => setProjPath(e.target.value)}
+                  placeholder="/path/to/repo"
+                  className="w-full rounded px-2 py-1 font-mono text-[10.5px] outline-none"
+                  style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}
+                />
+                <div className="flex justify-end gap-1">
+                  <button type="button" onClick={() => setAddingProj(false)} className="px-2 py-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!projName.trim()) return;
+                      void createProject(projName.trim(), projPath.trim() || ".").then((p) => {
+                        setProjects((prev) => [p, ...prev]);
+                        setProjName("");
+                        setProjPath("");
+                        setAddingProj(false);
+                      });
+                    }}
+                    className="rounded px-2 py-0.5 text-[11px] font-semibold text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedProjId(null)}
+                className="rounded px-2 py-0.5 text-[11px]"
+                style={{
+                  backgroundColor: selectedProjId === null ? "var(--accent-soft)" : "var(--bg-elevated)",
+                  color: selectedProjId === null ? "var(--accent)" : "var(--text-secondary)",
+                }}
+              >
+                All
+              </button>
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setSelectedProjId(p.id)}
+                  className="max-w-[115px] truncate rounded px-2 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: selectedProjId === p.id ? "var(--accent-soft)" : "var(--bg-elevated)",
+                    color: selectedProjId === p.id ? "var(--accent)" : "var(--text-secondary)",
+                  }}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div
-            className="flex items-center justify-between border-t p-2.5"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
+          {/* FTS5 Filter */}
+          <div className="px-2.5 pb-1">
+            <div className="flex items-center gap-1.5 rounded-lg px-2 py-1" style={{ backgroundColor: "var(--bg-elevated)" }}>
+              <Search className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+              <input
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                placeholder="FTS5 search..."
+                className="flex-1 bg-transparent text-[11.5px] outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              <button
+                type="button"
+                title="Toggle archived"
+                onClick={() => setShowArchived((v) => !v)}
+                style={{ color: showArchived ? "var(--accent)" : "var(--text-muted)" }}
+              >
+                <Archive className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Conversations CRUD */}
+          <div className="flex-1 space-y-0.5 overflow-y-auto px-2 py-1">
+            {conversations.length === 0 ? (
+              <div className="py-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                No conversations yet
+              </div>
+            ) : (
+              conversations.map((c) => (
+                <div
+                  key={c.id}
+                  className="group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px]"
+                  style={{
+                    backgroundColor: c.id === activeConvId && view === "chat" ? "var(--accent-soft)" : "transparent",
+                    color: c.id === activeConvId ? "var(--text-primary)" : "var(--text-secondary)",
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor:
+                        c.run_state === "running"
+                          ? "var(--accent)"
+                          : c.pinned
+                            ? "var(--status-ok)"
+                            : "var(--text-muted)",
+                    }}
+                  />
+                  {editingId === c.id ? (
+                    <input
+                      autoFocus
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      onBlur={() => {
+                        if (editTitle.trim()) {
+                          void patchConversation(c.id, { title: editTitle.trim() }).then(refreshConvs);
+                        }
+                        setEditingId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                      }}
+                      className="min-w-0 flex-1 bg-transparent text-[12px] outline-none"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveConvId(c.id);
+                        setView("chat");
+                      }}
+                      className="min-w-0 flex-1 truncate text-left"
+                    >
+                      {c.title}
+                    </button>
+                  )}
+                  <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                    <button type="button" title="Pin" onClick={() => void patchConversation(c.id, { pinned: !c.pinned }).then(refreshConvs)}>
+                      <Pin className="h-3 w-3" style={{ color: c.pinned ? "var(--accent)" : "var(--text-muted)" }} />
+                    </button>
+                    <button type="button" title="Star" onClick={() => void patchConversation(c.id, { starred: !c.starred }).then(refreshConvs)}>
+                      <Star className="h-3 w-3" style={{ color: c.starred ? "var(--status-warn)" : "var(--text-muted)" }} />
+                    </button>
+                    <button type="button" title="Rename" onClick={() => { setEditingId(c.id); setEditTitle(c.title); }}>
+                      <Pencil className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Fork"
+                      onClick={() =>
+                        void forkConversation(c.id).then((f) => {
+                          setConversations((prev) => [f, ...prev]);
+                          setActiveConvId(f.id);
+                        })
+                      }
+                    >
+                      <GitFork className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                    </button>
+                    <button type="button" title="Archive" onClick={() => void patchConversation(c.id, { archived: !c.archived }).then(refreshConvs)}>
+                      <Archive className="h-3 w-3" style={{ color: "var(--text-muted)" }} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete"
+                      onClick={() =>
+                        void deleteConversation(c.id).then(() => {
+                          if (activeConvId === c.id) setActiveConvId(null);
+                          void refreshConvs();
+                        })
+                      }
+                    >
+                      <Trash2 className="h-3 w-3" style={{ color: "var(--status-err)" }} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center justify-between border-t p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
             <button
               type="button"
               onClick={() => setView("settings")}
@@ -314,15 +679,12 @@ export function App() {
                 color: view === "settings" ? "var(--accent)" : "var(--text-secondary)",
               }}
             >
-              <Settings className="h-4 w-4" />
-              <span>Settings</span>
+              <Settings className="h-4 w-4" /> Settings
             </button>
             <button
               type="button"
               title="Toggle Theme (Ctrl+Shift+T)"
-              onClick={() =>
-                void updateSettings({ ...settings, theme: settings.theme === "dark" ? "light" : "dark" })
-              }
+              onClick={() => void updateSettings({ ...settings, theme: settings.theme === "dark" ? "light" : "dark" })}
               className="rounded-lg p-1.5"
               style={{ color: "var(--text-secondary)" }}
             >
@@ -338,38 +700,49 @@ export function App() {
           className="flex h-11 shrink-0 items-center justify-between border-b px-3"
           style={{ borderColor: "var(--border-subtle)" }}
         >
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((v) => !v)}
-              className="rounded p-1.5"
-              style={{ color: "var(--text-secondary)" }}
-            >
+          <div className="flex min-w-0 items-center gap-2">
+            <button type="button" onClick={() => setSidebarOpen((v) => !v)} className="rounded p-1.5" style={{ color: "var(--text-secondary)" }}>
               <PanelLeft className="h-4 w-4" />
             </button>
-            <span className="text-[13px] font-medium" style={{ color: "var(--text-secondary)" }}>
-              {view === "settings" ? "Settings · Models & API Keys" : `${providerId} / ${model}`}
+            <span className="truncate text-[13px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              {view === "settings"
+                ? "Settings · Models & API Keys"
+                : conversations.find((c) => c.id === activeConvId)?.title ?? "New Conversation"}
             </span>
           </div>
 
           <div className="flex items-center gap-2">
-            {settings.local_only && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+            {activeConvId && view === "chat" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveArtId(null);
+                  setTranscriptOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
+                style={{
+                  backgroundColor: transcriptOpen ? "var(--accent-soft)" : "var(--bg-surface)",
+                  color: transcriptOpen ? "var(--accent)" : "var(--text-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
               >
-                <Lock className="h-3 w-3" /> Local-Only
+                <FileJson className="h-3.5 w-3.5" /> Transcript
+              </button>
+            )}
+            {settings.local_only && (
+              <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}>
+                <Lock className="h-3 w-3" /> Local
               </span>
             )}
             <span
-              className="rounded-full px-2.5 py-0.5 font-mono text-[11px]"
+              className="hidden rounded-full px-2.5 py-0.5 font-mono text-[11px] sm:inline-block"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 border: "1px solid var(--border-subtle)",
                 color: health?.ok ? "var(--status-ok)" : "var(--status-err)",
               }}
             >
-              {health?.ok ? `creneld v${health.version}` : "daemon offline"}
+              {health?.ok ? `v${health.version}` : "offline"}
             </span>
             <span
               className="rounded-full px-2.5 py-0.5 font-mono text-[11px]"
@@ -381,12 +754,7 @@ export function App() {
             >
               ${(usage?.total_cost_usd ?? 0).toFixed(4)}
             </span>
-            <button
-              type="button"
-              onClick={() => setOverviewOpen((v) => !v)}
-              className="rounded p-1.5"
-              style={{ color: "var(--text-secondary)" }}
-            >
+            <button type="button" onClick={() => setOverviewOpen((v) => !v)} className="rounded p-1.5" style={{ color: "var(--text-secondary)" }}>
               <PanelRight className="h-4 w-4" />
             </button>
           </div>
@@ -402,236 +770,326 @@ export function App() {
           />
         ) : (
           <>
-            <div className="flex-1 overflow-y-auto px-6 py-8">
-              {turns.length === 0 ? (
+            <div className="flex-1 overflow-y-auto px-6 py-6">
+              {messages.length === 0 && !streaming ? (
                 <div className="flex h-full flex-col items-center justify-center text-center">
                   <img src={logoSrc} alt="Crenel" className="mb-4 h-16 w-16 rounded-2xl" style={{ border: "1px solid var(--border-subtle)" }} />
                   <h1 className="text-2xl font-bold tracking-tight">What should we build?</h1>
-                  <p className="mt-1.5 text-[13.5px]" style={{ color: "var(--text-secondary)" }}>
-                    Local-first multi-model agent workspace • BYOK (OpenAI/Codex, Claude, Gemini, DeepSeek, OpenRouter, Ollama)
+                  <p className="mt-1.5 max-w-md text-[13.5px]" style={{ color: "var(--text-secondary)" }}>
+                    SQLite WAL + FTS5 search, dual JSONL transcripts, smart <code>/compact</code>,
+                    Mermaid & sandboxed HTML Artifacts, and BYOK multi-LLM routing.
                   </p>
                   <div className="mt-5 flex flex-wrap justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => setView("settings")}
                       className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium"
-                      style={{
-                        backgroundColor: "var(--bg-surface)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-secondary)",
-                      }}
+                      style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
                     >
                       <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
                       Configure API Keys
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInput("Explain how zero-plaintext secret vaults work in 3 bullets.")}
-                      className="rounded-full px-3.5 py-1.5 text-[12.5px] font-medium"
-                      style={{
-                        backgroundColor: "var(--bg-surface)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      Try a prompt
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="mx-auto max-w-3xl space-y-5">
-                  {turns.map((t) =>
-                    t.role === "user" ? (
-                      <div key={t.id} className="flex justify-end">
+                  {messages.map((m) =>
+                    m.role === "system" ? (
+                      <div
+                        key={m.id}
+                        className="flex items-start gap-2 rounded-xl px-3.5 py-2 text-[12px]"
+                        style={{ backgroundColor: "var(--bg-surface)", border: "1px dashed var(--border-strong)", color: "var(--text-secondary)" }}
+                      >
+                        <Minimize2 className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                        <MarkdownView content={m.content} />
+                      </div>
+                    ) : m.role === "user" ? (
+                      <div key={m.id} className="flex justify-end">
                         <div
-                          className="max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-[13.5px]"
-                          style={{
-                            backgroundColor: "var(--bg-elevated)",
-                            border: "1px solid var(--border-subtle)",
-                          }}
+                          className="max-w-[82%] space-y-1.5 rounded-2xl px-4 py-2.5 text-[13.5px]"
+                          style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
                         >
-                          {t.content}
+                          {m.attachments.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {m.attachments.map((a) => (
+                                <span key={a.id} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px]" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-muted)" }}>
+                                  <Paperclip className="h-3 w-3" /> {a.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="whitespace-pre-wrap">{m.content}</div>
                         </div>
                       </div>
                     ) : (
-                      <div key={t.id} className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                          <span className="font-semibold" style={{ color: "var(--text-secondary)" }}>
-                            {t.provider_id} · {t.model}
-                          </span>
-                          {t.dlp_redactions ? (
-                            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5" style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}>
-                              <ShieldCheck className="h-3 w-3" /> DLP masked {t.dlp_redactions} secret(s)
-                            </span>
-                          ) : null}
-                          {t.fallback_from && (
-                            <span style={{ color: "var(--status-warn)" }}>
-                              (fallback from {t.fallback_from})
-                            </span>
-                          )}
-                          {t.tokens && (
-                            <span className="ml-auto font-mono">
-                              {t.tokens.in}→{t.tokens.out} tok · ${(t.cost_usd ?? 0).toFixed(5)}
-                            </span>
-                          )}
-                        </div>
-
-                        {t.thought && (
-                          <div
-                            className="overflow-hidden rounded-xl"
-                            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
-                          >
+                      <div key={m.id} className="group space-y-2">
+                        {m.thought && (
+                          <div className="overflow-hidden rounded-xl" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}>
                             <button
                               type="button"
-                              onClick={() => setOpenThoughts((prev) => ({ ...prev, [t.id]: !prev[t.id] }))}
+                              onClick={() => setOpenThoughts((p) => ({ ...p, [m.id]: !p[m.id] }))}
                               className="flex w-full items-center gap-1.5 px-3 py-1.5 text-[11.5px] font-medium"
                               style={{ color: "var(--text-secondary)" }}
                             >
-                              {openThoughts[t.id] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                              {openThoughts[m.id] ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                               <Brain className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                              <span>Thought</span>
+                              Thought
                             </button>
-                            {openThoughts[t.id] && (
+                            {openThoughts[m.id] && (
                               <div className="whitespace-pre-wrap border-t px-3 py-2 text-[12px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
-                                {t.thought}
+                                {m.thought}
                               </div>
                             )}
                           </div>
                         )}
-
-                        {t.content && (
-                          <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed">
-                            {t.content}
-                          </div>
-                        )}
-
-                        {t.error && (
-                          <div
-                            className="flex items-start justify-between gap-3 rounded-xl p-3 text-[12.5px]"
-                            style={{
-                              backgroundColor: "var(--bg-surface)",
-                              border: "1px solid var(--status-err)",
-                              color: "var(--status-err)",
-                            }}
+                        <MarkdownView content={m.content} />
+                        <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveAsArtifact(m)}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
                           >
-                            <div className="flex items-start gap-2">
-                              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                              <span>{t.error.message}</span>
-                            </div>
-                            {(t.error.code === "auth_failed" || t.error.code === "missing_key") && (
-                              <button
-                                type="button"
-                                onClick={() => setView("settings")}
-                                className="shrink-0 rounded-md px-2.5 py-1 text-[11.5px] font-semibold text-white"
-                                style={{ backgroundColor: "var(--accent)" }}
-                              >
-                                Update Key
-                              </button>
-                            )}
-                          </div>
-                        )}
+                            <BookmarkPlus className="h-3 w-3" /> Save as Artifact
+                          </button>
+                          <span className="ml-auto font-mono">
+                            {m.output_tokens > 0 ? `${m.input_tokens}→${m.output_tokens} tok · $${m.cost_usd.toFixed(5)}` : ""}
+                          </span>
+                        </div>
                       </div>
                     )
                   )}
+
+                  {streaming && (
+                    <div className="space-y-2">
+                      {streamDlp > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]" style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}>
+                          <ShieldCheck className="h-3 w-3" /> DLP masked {streamDlp} secret(s)
+                        </span>
+                      )}
+                      {streamThought && (
+                        <div className="rounded-xl p-3 text-[12px]" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                          {streamThought}
+                        </div>
+                      )}
+                      <MarkdownView content={streamText || "…"} />
+                    </div>
+                  )}
+
+                  {streamErr && (
+                    <div
+                      className="flex items-start justify-between gap-3 rounded-xl p-3 text-[12.5px]"
+                      style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--status-err)", color: "var(--status-err)" }}
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{streamErr.message}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setView("settings")}
+                        className="shrink-0 rounded-md px-2.5 py-1 text-[11.5px] font-semibold text-white"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        Settings
+                      </button>
+                    </div>
+                  )}
+
                   <div ref={bottomRef} />
                 </div>
               )}
             </div>
 
-            {/* Composer */}
-            <div className="shrink-0 px-6 pb-5">
-              <div
-                className="mx-auto max-w-3xl rounded-2xl p-2.5"
-                style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
-              >
-                <textarea
-                  rows={2}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  placeholder="Describe a task… (Enter to send, Shift+Enter newline, Ctrl+/ model picker)"
-                  className="w-full resize-none bg-transparent px-2 py-1 text-[13.5px] outline-none"
-                  style={{ color: "var(--text-primary)" }}
-                />
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      ref={modelSelectRef}
-                      value={selectedKey}
-                      onChange={(e) => {
-                        const [pid, m] = e.target.value.split("::");
-                        setProviderId(pid as ProviderId);
-                        setModel(m);
-                      }}
-                      className="rounded-lg px-2.5 py-1 text-[12px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      {models.map((m) => (
-                        <option key={`${m.provider_id}::${m.model}`} value={`${m.provider_id}::${m.model}`}>
-                          {m.provider_name} — {m.model} {m.has_key || m.is_local ? "" : "(no key)"}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      value={effort}
-                      onChange={(e) => setEffort(e.target.value as EffortLevel)}
-                      className="rounded-lg px-2 py-1 text-[12px] outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-elevated)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      <option value="off">Effort: Off</option>
-                      <option value="low">Effort: Low</option>
-                      <option value="medium">Effort: Medium</option>
-                      <option value="high">Effort: High</option>
-                      <option value="extra">Effort: Extra</option>
-                    </select>
-
-                    <label className="inline-flex cursor-pointer items-center gap-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      <input
-                        type="checkbox"
-                        checked={useFallback}
-                        onChange={(e) => setUseFallback(e.target.checked)}
-                      />
-                      Fallback
-                    </label>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {streaming && (
+            {/* Smart Composer */}
+            <div className="relative shrink-0 px-6 pb-5">
+              <div className="relative mx-auto max-w-3xl">
+                {slashOpen && (
+                  <div
+                    className="absolute bottom-full left-0 z-30 mb-2 w-80 overflow-hidden rounded-xl shadow-xl"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-strong)" }}
+                  >
+                    {SLASH_ITEMS.map((it) => (
                       <button
+                        key={it.cmd}
                         type="button"
                         onClick={() => {
-                          void stopStream("default");
-                          abortRef.current?.abort();
+                          setSlashOpen(false);
+                          if (["/compact", "/new", "/settings", "/theme"].includes(it.cmd)) {
+                            void handleSend(it.cmd);
+                          } else {
+                            setInput(`${it.cmd} `);
+                          }
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-medium"
-                        style={{ border: "1px solid var(--border-subtle)", color: "var(--status-err)" }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px]"
+                        style={{ color: "var(--text-secondary)" }}
                       >
-                        <Square className="h-3 w-3 fill-current" /> Stop
+                        <span className="font-mono font-semibold" style={{ color: "var(--accent)" }}>
+                          {it.cmd}
+                        </span>
+                        <span className="truncate">{it.desc}</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={!input.trim() || streaming}
-                      onClick={() => void handleSend()}
-                      className="inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-40"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    >
-                      <Send className="h-3 w-3" /> Send
-                    </button>
+                    ))}
+                  </div>
+                )}
+
+                {mentionOpen && (
+                  <div
+                    className="absolute bottom-full left-0 z-30 mb-2 w-72 overflow-hidden rounded-xl shadow-xl"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-strong)" }}
+                  >
+                    {[...artifacts.map((a) => `@artifact:${a.title}`), ...conversations.slice(0, 5).map((c) => `@chat:${c.title}`)].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          setInput((p) => `${p}${label} `);
+                          setMentionOpen(false);
+                        }}
+                        className="block w-full truncate px-3 py-2 text-left text-[12px]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div
+                  className="rounded-2xl p-2.5"
+                  style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
+                >
+                  {attachments.length > 0 && (
+                    <div className="mb-1.5 flex flex-wrap gap-1 px-1">
+                      {attachments.map((a) => (
+                        <span key={a.id} className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]" style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)" }}>
+                          <Paperclip className="h-3 w-3" /> {a.name}
+                          <button type="button" onClick={() => setAttachments((p) => p.filter((x) => x.id !== a.id))}>
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <textarea
+                    rows={2}
+                    value={input}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      setSlashOpen(e.target.value.startsWith("/") && !e.target.value.includes(" "));
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSend();
+                      }
+                    }}
+                    placeholder="Ask anything… (/ commands, @ mention, Enter send, Ctrl+K search)"
+                    className="w-full resize-none bg-transparent px-2 py-1 text-[13.5px] outline-none"
+                    style={{ color: "var(--text-primary)" }}
+                  />
+
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files) {
+                            const next = Array.from(e.target.files).map((f) => ({
+                              id: `${Date.now()}-${f.name}`,
+                              name: f.name,
+                              mime_type: f.type || "application/octet-stream",
+                              size_bytes: f.size,
+                            }));
+                            setAttachments((p) => [...p, ...next]);
+                          }
+                          e.target.value = "";
+                        }}
+                      />
+                      <button type="button" title="Attach file" onClick={() => fileRef.current?.click()} className="rounded-md p-1.5" style={{ border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                        <Paperclip className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" title="Slash commands" onClick={() => { setMentionOpen(false); setSlashOpen((v) => !v); }} className="rounded-md p-1.5" style={{ border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                        <Slash className="h-3 w-3" />
+                      </button>
+                      <button type="button" title="Mention context" onClick={() => { setSlashOpen(false); setMentionOpen((v) => !v); }} className="rounded-md p-1.5" style={{ border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                        <AtSign className="h-3 w-3" />
+                      </button>
+
+                      <select
+                        ref={modelSelectRef}
+                        value={`${providerId}::${model}`}
+                        onChange={(e) => {
+                          const [pid, m] = e.target.value.split("::");
+                          setProviderId(pid as ProviderId);
+                          setModel(m);
+                        }}
+                        className="rounded-lg px-2 py-1 text-[12px] outline-none"
+                        style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                      >
+                        {models.map((m) => (
+                          <option key={`${m.provider_id}::${m.model}`} value={`${m.provider_id}::${m.model}`}>
+                            {m.provider_name} — {m.model} {m.has_key || m.is_local ? "" : "(no key)"}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={effort}
+                        onChange={(e) => setEffort(e.target.value as EffortLevel)}
+                        className="rounded-lg px-2 py-1 text-[12px] outline-none"
+                        style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
+                      >
+                        <option value="off">Off</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="extra">Extra</option>
+                      </select>
+
+                      <label className="inline-flex cursor-pointer items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        <input type="checkbox" checked={useFallback} onChange={(e) => setUseFallback(e.target.checked)} />
+                        Fallback
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCompact()}
+                        title="Compact context (/compact)"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[10.5px]"
+                        style={{ border: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+                      >
+                        <Minimize2 className="h-3 w-3" /> {ctxPct}%
+                      </button>
+                      {streaming && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void stopStream(activeConvId ?? "default");
+                            abortRef.current?.abort();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-medium"
+                          style={{ border: "1px solid var(--border-subtle)", color: "var(--status-err)" }}
+                        >
+                          <Square className="h-3 w-3 fill-current" /> Stop
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!input.trim() || streaming}
+                        onClick={() => void handleSend()}
+                        className="inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-40"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        <Send className="h-3 w-3" /> Send
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -639,6 +1097,26 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* Transcript / Artifact Drawers */}
+      {transcriptOpen && activeConvId && (
+        <TranscriptDrawer convId={activeConvId} onClose={() => setTranscriptOpen(false)} />
+      )}
+      {overviewOpen && !transcriptOpen && activeArtifact && (
+        <ArtifactDrawer
+          artifact={activeArtifact}
+          onClose={() => setActiveArtId(null)}
+          onApprove={(id) => {
+            setArtifacts((p) => p.map((a) => (a.id === id ? { ...a, status: "approved" } : a)));
+            void patchArtifactStatus(id, "approved");
+          }}
+          onDelete={(id) => {
+            setArtifacts((p) => p.filter((a) => a.id !== id));
+            if (activeArtId === id) setActiveArtId(null);
+            void deleteArtifact(id);
+          }}
+        />
+      )}
 
       {/* Right Overview Bar */}
       {overviewOpen && (
@@ -652,7 +1130,7 @@ export function App() {
             </span>
             <MoreVertical className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
           </div>
-          <div className="space-y-0.5 p-2 text-[13px]">
+          <div className="flex-1 space-y-0.5 overflow-y-auto p-2 text-[13px]">
             {[
               [FileDiff, "Review"],
               [FolderOpen, "Files"],
@@ -662,11 +1140,7 @@ export function App() {
             ].map(([Icon, label]) => {
               const Cmp = Icon as typeof FileDiff;
               return (
-                <div
-                  key={String(label)}
-                  className="flex items-center gap-2.5 rounded-lg px-2.5 py-2"
-                  style={{ color: "var(--text-secondary)" }}
-                >
+                <div key={String(label)} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2" style={{ color: "var(--text-secondary)" }}>
                   <Cmp className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
                   <span className="flex-1">{String(label)}</span>
                 </div>
@@ -674,14 +1148,89 @@ export function App() {
             })}
             <div className="my-2 border-t" style={{ borderColor: "var(--border-subtle)" }} />
             <div className="px-2.5 py-1 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
-              Artifacts · 1
+              Artifacts · {artifacts.length}
             </div>
-            <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-              <FileText className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-              <span className="truncate">Crenel Core Plan</span>
-            </div>
+            {artifacts.length === 0 ? (
+              <div className="px-2.5 py-1 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                Hover any reply → Save as Artifact
+              </div>
+            ) : (
+              artifacts.map((art) => (
+                <button
+                  key={art.id}
+                  type="button"
+                  onClick={() => {
+                    setTranscriptOpen(false);
+                    setActiveArtId((cur) => (cur === art.id ? null : art.id));
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px]"
+                  style={{
+                    backgroundColor: activeArtId === art.id ? "var(--accent-soft)" : "transparent",
+                    color: activeArtId === art.id ? "var(--text-primary)" : "var(--text-secondary)",
+                  }}
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                  <span className="truncate">{art.title}</span>
+                </button>
+              ))
+            )}
           </div>
         </aside>
+      )}
+
+      {/* Ctrl+K Search Palette */}
+      {paletteOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-24"
+          onClick={() => setPaletteOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-xl shadow-2xl"
+            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-strong)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 border-b px-3.5 py-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+              <Search className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
+              <input
+                autoFocus
+                value={paletteQ}
+                onChange={(e) => setPaletteQ(e.target.value)}
+                placeholder="Jump to conversation..."
+                className="flex-1 bg-transparent text-[13px] outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              <button type="button" onClick={() => setPaletteOpen(false)} style={{ color: "var(--text-muted)" }}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-1.5">
+              {filteredPalette.length === 0 ? (
+                <div className="py-6 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                  No matching conversations
+                </div>
+              ) : (
+                filteredPalette.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveConvId(c.id);
+                      setView("chat");
+                      setPaletteOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <span className="truncate">{c.title}</span>
+                    <span className="font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      {c.provider_id}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

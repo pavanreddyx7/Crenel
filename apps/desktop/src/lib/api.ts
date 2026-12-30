@@ -83,18 +83,73 @@ export interface HealthStatus {
   data_dir: string;
 }
 
-export interface ChatTurn {
+export interface Project {
   id: string;
-  role: "user" | "assistant";
+  name: string;
+  root_path: string;
+  interface_mode: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Conversation {
+  id: string;
+  project_id?: string | null;
+  title: string;
+  summary?: string | null;
+  provider_id: ProviderId;
+  model_id: string;
+  effort: EffortLevel;
+  run_state: string;
+  pinned: boolean;
+  starred: boolean;
+  archived: boolean;
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AttachmentMeta {
+  id: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface MessageRecord {
+  id: string;
+  conv_id: string;
+  seq: number;
+  role: "system" | "user" | "assistant";
+  content: string;
+  thought?: string | null;
+  attachments: AttachmentMeta[];
+  compacted: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  created_at: number;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  conv_id: string;
+  title: string;
+  kind: "markdown" | "html" | "mermaid" | "plan" | string;
+  content: string;
+  request_feedback: boolean;
+  status: "draft" | "approved" | string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TranscriptEntry {
+  seq: number;
+  timestamp: string;
+  role: string;
   content: string;
   thought?: string;
-  provider_id?: ProviderId;
-  model?: string;
-  cost_usd?: number;
-  tokens?: { in: number; out: number };
-  error?: { code: string; message: string };
-  dlp_redactions?: number;
-  fallback_from?: string;
+  truncated?: boolean;
 }
 
 export const DAEMON_URL =
@@ -141,10 +196,7 @@ export async function updateProvider(
   return r.json();
 }
 
-export async function setProviderKey(
-  id: ProviderId,
-  apiKey: string
-): Promise<ProviderConfig> {
+export async function setProviderKey(id: ProviderId, apiKey: string): Promise<ProviderConfig> {
   const r = await fetch(`${DAEMON_URL}/api/providers/${id}/key`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -155,17 +207,13 @@ export async function setProviderKey(
 }
 
 export async function deleteProviderKey(id: ProviderId): Promise<ProviderConfig> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/key`, {
-    method: "DELETE",
-  });
+  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/key`, { method: "DELETE" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function testProvider(id: ProviderId): Promise<TestConnectionResult> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/test`, {
-    method: "POST",
-  });
+  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/test`, { method: "POST" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -173,14 +221,144 @@ export async function testProvider(id: ProviderId): Promise<TestConnectionResult
 export async function getModels(): Promise<ModelCatalogItem[]> {
   const r = await fetch(`${DAEMON_URL}/api/models`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const data = await r.json();
-  return data.models ?? [];
+  return (await r.json()).models ?? [];
 }
 
 export async function getUsage(): Promise<UsageSummary> {
   const r = await fetch(`${DAEMON_URL}/api/usage`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
+}
+
+// --- L2 Projects ---
+export async function listProjects(): Promise<Project[]> {
+  const r = await fetch(`${DAEMON_URL}/api/projects`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function createProject(name: string, rootPath: string): Promise<Project> {
+  const r = await fetch(`${DAEMON_URL}/api/projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, root_path: rootPath }),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// --- L2 Conversations ---
+export async function listConversations(opts?: {
+  includeArchived?: boolean;
+  projectId?: string | null;
+  q?: string;
+}): Promise<Conversation[]> {
+  const p = new URLSearchParams();
+  if (opts?.includeArchived) p.set("include_archived", "true");
+  if (opts?.projectId) p.set("project_id", opts.projectId);
+  if (opts?.q) p.set("q", opts.q);
+  const qs = p.toString();
+  const r = await fetch(`${DAEMON_URL}/api/conversations${qs ? `?${qs}` : ""}`, {
+    cache: "no-store",
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function createConversation(input?: {
+  title?: string;
+  project_id?: string | null;
+  provider_id?: ProviderId;
+  model_id?: string;
+  effort?: EffortLevel;
+}): Promise<Conversation> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input ?? {}),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function patchConversation(
+  id: string,
+  patch: Partial<Pick<Conversation, "title" | "pinned" | "starred" | "archived" | "provider_id" | "model_id" | "effort">>
+): Promise<Conversation> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function deleteConversation(id: string): Promise<void> {
+  await fetch(`${DAEMON_URL}/api/conversations/${id}`, { method: "DELETE" });
+}
+
+export async function forkConversation(id: string): Promise<Conversation> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${id}/fork`, { method: "POST" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function listMessages(convId: string): Promise<MessageRecord[]> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/messages`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function getTranscript(convId: string, full: boolean): Promise<TranscriptEntry[]> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/transcript?full=${full}`, {
+    cache: "no-store",
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function compactConversation(
+  convId: string
+): Promise<{ compacted: boolean; message?: MessageRecord; reason?: string }> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/compact`, { method: "POST" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// --- L2 Artifacts ---
+export async function listArtifacts(convId: string): Promise<ArtifactRecord[]> {
+  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/artifacts`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function createArtifact(input: {
+  conv_id: string;
+  title: string;
+  kind: string;
+  content: string;
+  request_feedback?: boolean;
+}): Promise<ArtifactRecord> {
+  const r = await fetch(`${DAEMON_URL}/api/artifacts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function patchArtifactStatus(id: string, status: string): Promise<void> {
+  await fetch(`${DAEMON_URL}/api/artifacts/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function deleteArtifact(id: string): Promise<void> {
+  await fetch(`${DAEMON_URL}/api/artifacts/${id}`, { method: "DELETE" });
 }
 
 export async function stopStream(sessionId: string): Promise<void> {
@@ -199,11 +377,13 @@ export interface StreamHandlers {
 
 export async function streamChat(
   payload: {
+    conv_id?: string;
     session_id: string;
     provider_id: ProviderId;
     model: string;
     effort: EffortLevel;
     messages: { role: string; content: string }[];
+    attachments?: AttachmentMeta[];
     use_fallback: boolean;
   },
   handlers: StreamHandlers,
@@ -215,9 +395,8 @@ export async function streamChat(
     body: JSON.stringify(payload),
     signal,
   });
-  if (!r.ok || !r.body) {
-    throw new Error(`Stream failed: HTTP ${r.status}`);
-  }
+  if (!r.ok || !r.body) throw new Error(`Stream failed: HTTP ${r.status}`);
+
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   let buf = "";

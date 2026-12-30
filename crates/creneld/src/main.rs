@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{Method, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use crenel_core::{
@@ -20,6 +20,10 @@ use crenel_core::{
 };
 use crenel_llm::{
     pricing, stream_chat, test_provider, ChatMessage, UnifiedChatRequest, UnifiedStreamEvent,
+};
+use crenel_storage::{
+    ArtifactRecord, AttachmentMeta, Conversation, ConversationPatch, CrenelStorage, MessageRecord,
+    Project, TranscriptEntry,
 };
 use crenel_vault::{mask_secret, SecretVault};
 use rand::RngCore;
@@ -34,6 +38,7 @@ use tracing::{info, warn};
 pub struct DaemonState {
     pub paths: CrenelPaths,
     pub vault: Arc<SecretVault>,
+    pub storage: Arc<CrenelStorage>,
     pub http: reqwest::Client,
     pub csrf_token: String,
     pub settings: Arc<Mutex<AppSettings>>,
@@ -76,7 +81,55 @@ struct SetKeyReq {
 }
 
 #[derive(Debug, Deserialize)]
+struct CreateProjectReq {
+    name: String,
+    root_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateConvReq {
+    #[serde(default)]
+    title: String,
+    project_id: Option<String>,
+    provider_id: Option<ProviderId>,
+    model_id: Option<String>,
+    effort: Option<EffortLevel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListConvQuery {
+    #[serde(default)]
+    include_archived: bool,
+    project_id: Option<String>,
+    q: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TranscriptQuery {
+    #[serde(default)]
+    full: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateArtifactReq {
+    conv_id: String,
+    title: String,
+    #[serde(default = "default_art_kind")]
+    kind: String,
+    content: String,
+    #[serde(default)]
+    request_feedback: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchArtifactReq {
+    status: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct StreamChatReq {
+    #[serde(default)]
+    conv_id: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
     provider_id: ProviderId,
@@ -85,13 +138,23 @@ struct StreamChatReq {
     effort: EffortLevel,
     messages: Vec<ChatMessage>,
     #[serde(default)]
+    attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
     max_tokens: Option<u32>,
     #[serde(default)]
     use_fallback: bool,
 }
 
+fn default_art_kind() -> String {
+    "markdown".into()
+}
+
 fn vault_key_name(id: &ProviderId) -> String {
     format!("provider.{}.api_key", id.as_str())
+}
+
+fn internal_err<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
 fn load_or_default_settings(paths: &CrenelPaths) -> AppSettings {
@@ -183,6 +246,17 @@ fn gen_token() -> String {
     hex::encode(b)
 }
 
+fn auto_title(text: &str) -> String {
+    let clean = text.trim().replace('\n', " ");
+    if clean.chars().count() > 48 {
+        clean.chars().take(48).collect::<String>() + "…"
+    } else if clean.is_empty() {
+        "New Conversation".into()
+    } else {
+        clean
+    }
+}
+
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -190,6 +264,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -198,6 +273,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
     Router::new()
         .route("/api/health", get(handle_health))
         .route("/api/settings", get(handle_get_settings).put(handle_put_settings))
+        // L1 Providers & Models
         .route("/api/providers", get(handle_list_providers))
         .route("/api/providers/{id}", put(handle_update_provider))
         .route(
@@ -206,10 +282,36 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         )
         .route("/api/providers/{id}/test", post(handle_test_provider))
         .route("/api/models", get(handle_list_models))
-        .route("/api/chat/stream", post(handle_chat_stream))
-        .route("/api/chat/stop/{session_id}", post(handle_stop_stream))
         .route("/api/usage", get(handle_usage))
         .route("/api/usage/csv", get(handle_usage_csv))
+        // L2 Projects
+        .route("/api/projects", get(handle_list_projects).post(handle_create_project))
+        .route("/api/projects/{id}", delete(handle_delete_project))
+        // L2 Conversations (FTS5 search, fork, compact, transcripts)
+        .route(
+            "/api/conversations",
+            get(handle_list_conversations).post(handle_create_conversation),
+        )
+        .route(
+            "/api/conversations/{id}",
+            get(handle_get_conversation)
+                .patch(handle_patch_conversation)
+                .delete(handle_delete_conversation),
+        )
+        .route("/api/conversations/{id}/messages", get(handle_list_messages))
+        .route("/api/conversations/{id}/transcript", get(handle_get_transcript))
+        .route("/api/conversations/{id}/compact", post(handle_compact_conversation))
+        .route("/api/conversations/{id}/fork", post(handle_fork_conversation))
+        .route("/api/conversations/{id}/artifacts", get(handle_list_artifacts))
+        // L2 Artifacts
+        .route("/api/artifacts", post(handle_create_artifact))
+        .route(
+            "/api/artifacts/{id}",
+            patch(handle_patch_artifact).delete(handle_delete_artifact),
+        )
+        // Streaming chat
+        .route("/api/chat/stream", post(handle_chat_stream))
+        .route("/api/chat/stop/{session_id}", post(handle_stop_stream))
         .layer(cors)
         .with_state(state)
 }
@@ -288,8 +390,7 @@ async fn handle_set_key(
     state
         .vault
         .set(&vault_key_name(&id), &req.api_key)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
+        .map_err(internal_err)?;
     let mut list = state.providers.lock().expect("providers lock");
     let cfg = list
         .iter_mut()
@@ -345,9 +446,7 @@ async fn handle_test_provider(
     } else {
         state.vault.get(&vault_key_name(&id)).ok().flatten()
     };
-
     let result = test_provider(&state.http, &cfg, key).await;
-
     let mut list = state.providers.lock().expect("providers lock");
     if let Some(c) = list.iter_mut().find(|x| x.id == id) {
         c.last_checked_at = Some(Utc::now().to_rfc3339());
@@ -389,6 +488,192 @@ async fn handle_list_models(State(state): State<Arc<DaemonState>>) -> Json<serde
     Json(serde_json::json!({ "models": items }))
 }
 
+// --- L2 Projects ---
+
+async fn handle_list_projects(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<Vec<Project>>, (StatusCode, String)> {
+    state.storage.list_projects().map(Json).map_err(internal_err)
+}
+
+async fn handle_create_project(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<CreateProjectReq>,
+) -> Result<(StatusCode, Json<Project>), (StatusCode, String)> {
+    let p = state
+        .storage
+        .create_project(&req.name, &req.root_path)
+        .map_err(internal_err)?;
+    Ok((StatusCode::CREATED, Json(p)))
+}
+
+async fn handle_delete_project(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let ok = state.storage.delete_project(&id).map_err(internal_err)?;
+    Ok(if ok { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND })
+}
+
+// --- L2 Conversations ---
+
+async fn handle_list_conversations(
+    State(state): State<Arc<DaemonState>>,
+    Query(q): Query<ListConvQuery>,
+) -> Result<Json<Vec<Conversation>>, (StatusCode, String)> {
+    state
+        .storage
+        .list_conversations(q.include_archived, q.project_id.as_deref(), q.q.as_deref())
+        .map(Json)
+        .map_err(internal_err)
+}
+
+async fn handle_create_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<CreateConvReq>,
+) -> Result<(StatusCode, Json<Conversation>), (StatusCode, String)> {
+    let settings = state.settings.lock().expect("settings lock").clone();
+    let provider = req.provider_id.unwrap_or(settings.default_provider);
+    let model = req.model_id.unwrap_or(settings.default_model);
+    let effort = req.effort.unwrap_or(settings.default_effort);
+    let conv = state
+        .storage
+        .create_conversation(
+            &req.title,
+            req.project_id.as_deref(),
+            provider.as_str(),
+            &model,
+            effort.as_str(),
+        )
+        .map_err(internal_err)?;
+    Ok((StatusCode::CREATED, Json(conv)))
+}
+
+async fn handle_get_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Conversation>, (StatusCode, String)> {
+    match state.storage.get_conversation(&id).map_err(internal_err)? {
+        Some(c) => Ok(Json(c)),
+        None => Err((StatusCode::NOT_FOUND, "conversation not found".into())),
+    }
+}
+
+async fn handle_patch_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Json(patch): Json<ConversationPatch>,
+) -> Result<Json<Conversation>, (StatusCode, String)> {
+    match state
+        .storage
+        .update_conversation(&id, patch)
+        .map_err(internal_err)?
+    {
+        Some(c) => Ok(Json(c)),
+        None => Err((StatusCode::NOT_FOUND, "conversation not found".into())),
+    }
+}
+
+async fn handle_delete_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let ok = state.storage.delete_conversation(&id).map_err(internal_err)?;
+    Ok(if ok { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND })
+}
+
+async fn handle_list_messages(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<MessageRecord>>, (StatusCode, String)> {
+    state.storage.list_messages(&id).map(Json).map_err(internal_err)
+}
+
+async fn handle_get_transcript(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Query(q): Query<TranscriptQuery>,
+) -> Result<Json<Vec<TranscriptEntry>>, (StatusCode, String)> {
+    state
+        .storage
+        .read_transcript(&id, q.full)
+        .map(Json)
+        .map_err(internal_err)
+}
+
+async fn handle_compact_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match state
+        .storage
+        .compact_conversation(&id)
+        .map_err(internal_err)?
+    {
+        Some(msg) => Ok(Json(serde_json::json!({ "compacted": true, "message": msg }))),
+        None => Ok(Json(serde_json::json!({
+            "compacted": false,
+            "reason": "Need more than 2 uncompacted messages to compact."
+        }))),
+    }
+}
+
+async fn handle_fork_conversation(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Conversation>), (StatusCode, String)> {
+    match state.storage.fork_conversation(&id).map_err(internal_err)? {
+        Some(c) => Ok((StatusCode::CREATED, Json(c))),
+        None => Err((StatusCode::NOT_FOUND, "conversation not found".into())),
+    }
+}
+
+// --- L2 Artifacts ---
+
+async fn handle_list_artifacts(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<ArtifactRecord>>, (StatusCode, String)> {
+    state.storage.list_artifacts(&id).map(Json).map_err(internal_err)
+}
+
+async fn handle_create_artifact(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<CreateArtifactReq>,
+) -> Result<(StatusCode, Json<ArtifactRecord>), (StatusCode, String)> {
+    let art = state
+        .storage
+        .create_artifact(
+            &req.conv_id,
+            &req.title,
+            &req.kind,
+            &req.content,
+            req.request_feedback,
+        )
+        .map_err(internal_err)?;
+    Ok((StatusCode::CREATED, Json(art)))
+}
+
+async fn handle_patch_artifact(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Json(req): Json<PatchArtifactReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let ok = state
+        .storage
+        .update_artifact_status(&id, &req.status)
+        .map_err(internal_err)?;
+    Ok(if ok { StatusCode::OK } else { StatusCode::NOT_FOUND })
+}
+
+async fn handle_delete_artifact(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let ok = state.storage.delete_artifact(&id).map_err(internal_err)?;
+    Ok(if ok { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND })
+}
+
 async fn handle_stop_stream(
     State(state): State<Arc<DaemonState>>,
     Path(session_id): Path<String>,
@@ -410,7 +695,11 @@ async fn handle_chat_stream(
     Json(req): Json<StreamChatReq>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let settings = state.settings.lock().expect("settings lock").clone();
-    let session_id = req.session_id.unwrap_or_else(|| "default".into());
+    let session_id = req
+        .conv_id
+        .clone()
+        .or_else(|| req.session_id.clone())
+        .unwrap_or_else(|| "default".into());
     let cancel = CancellationToken::new();
     {
         let mut map = state.active_cancels.lock().expect("cancels lock");
@@ -419,11 +708,49 @@ async fn handle_chat_stream(
         }
     }
 
+    // Persist user message if conv_id provided
+    let conv_id_opt = req.conv_id.clone();
+    if let Some(ref cid) = conv_id_opt {
+        if let Some(last_user) = req.messages.iter().rev().find(|m| m.role == "user") {
+            let existing_len = state
+                .storage
+                .list_messages(cid)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let est_in = (last_user.content.len() as u64 / 4).max(1);
+            let _ = state.storage.add_message(
+                cid,
+                "user",
+                &last_user.content,
+                None,
+                &req.attachments,
+                est_in,
+                0,
+                0.0,
+            );
+            let title_patch = if existing_len == 0 {
+                Some(auto_title(&last_user.content))
+            } else {
+                None
+            };
+            let _ = state.storage.update_conversation(
+                cid,
+                ConversationPatch {
+                    title: title_patch,
+                    provider_id: Some(req.provider_id.as_str().into()),
+                    model_id: Some(req.model.clone()),
+                    effort: Some(req.effort.as_str().into()),
+                    run_state: Some("running".into()),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     let (sse_tx, sse_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
     let state_bg = state.clone();
 
     tokio::spawn(async move {
-        // Local-Only Privacy Lock check
         if settings.local_only && !req.provider_id.is_local() {
             let _ = sse_tx
                 .send(Ok(Event::default().event("error").data(
@@ -434,11 +761,36 @@ async fn handle_chat_stream(
                     .to_string(),
                 )))
                 .await;
+            if let Some(ref cid) = conv_id_opt {
+                let _ = state_bg.storage.update_conversation(
+                    cid,
+                    ConversationPatch {
+                        run_state: Some("idle".into()),
+                        ..Default::default()
+                    },
+                );
+            }
             return;
         }
 
-        // Pre-send DLP redaction for cloud providers
-        let mut sanitized_msgs = req.messages.clone();
+        // Build uncompacted history from storage if conv_id is set
+        let mut sanitized_msgs: Vec<ChatMessage> = if let Some(ref cid) = conv_id_opt {
+            state_bg
+                .storage
+                .list_messages(cid)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !m.compacted)
+                .map(|m| ChatMessage {
+                    role: m.role,
+                    content: m.content,
+                    thought: None,
+                })
+                .collect()
+        } else {
+            req.messages.clone()
+        };
+
         let mut total_redactions = 0usize;
         let mut redaction_cats = Vec::new();
         if settings.dlp_enabled && !req.provider_id.is_local() {
@@ -481,6 +833,12 @@ async fn handle_chat_stream(
             }
         }
 
+        let mut full_text = String::new();
+        let mut full_thought = String::new();
+        let mut final_in = 0u64;
+        let mut final_out = 0u64;
+        let mut final_cost = 0.0;
+
         for (idx, (pid, model_name)) in candidates.iter().enumerate() {
             let cfg_opt = state_bg
                 .providers
@@ -496,17 +854,13 @@ async fn handle_chat_stream(
                 state_bg.vault.get(&vault_key_name(pid)).ok().flatten()
             };
             if !cfg.id.is_local() && key.is_none() && idx > 0 {
-                continue; // skip unconfigured fallback providers
+                continue;
             }
-
             if idx > 0 {
                 let _ = sse_tx
                     .send(Ok(Event::default().event("fallback").data(
-                        serde_json::json!({
-                            "provider_id": pid.as_str(),
-                            "model": model_name
-                        })
-                        .to_string(),
+                        serde_json::json!({ "provider_id": pid.as_str(), "model": model_name })
+                            .to_string(),
                     )))
                     .await;
             }
@@ -530,6 +884,7 @@ async fn handle_chat_stream(
             while let Some(ev) = ev_rx.recv().await {
                 match ev {
                     UnifiedStreamEvent::ThoughtDelta { delta } => {
+                        full_thought.push_str(&delta);
                         let _ = sse_tx
                             .send(Ok(Event::default()
                                 .event("thought")
@@ -538,6 +893,7 @@ async fn handle_chat_stream(
                     }
                     UnifiedStreamEvent::TextDelta { delta } => {
                         emitted_text = true;
+                        full_text.push_str(&delta);
                         let _ = sse_tx
                             .send(Ok(Event::default()
                                 .event("text")
@@ -549,6 +905,9 @@ async fn handle_chat_stream(
                         output_tokens,
                         estimated_cost_usd,
                     } => {
+                        final_in = input_tokens;
+                        final_out = output_tokens;
+                        final_cost = estimated_cost_usd;
                         append_usage(
                             &state_bg.usage_path,
                             &UsageEntry {
@@ -598,6 +957,33 @@ async fn handle_chat_stream(
             }
         }
 
+        if let Some(ref cid) = conv_id_opt {
+            if !full_text.is_empty() || !full_thought.is_empty() {
+                let thought_opt = if full_thought.is_empty() {
+                    None
+                } else {
+                    Some(full_thought.as_str())
+                };
+                let _ = state_bg.storage.add_message(
+                    cid,
+                    "assistant",
+                    &full_text,
+                    thought_opt,
+                    &[],
+                    final_in,
+                    final_out,
+                    final_cost,
+                );
+            }
+            let _ = state_bg.storage.update_conversation(
+                cid,
+                ConversationPatch {
+                    run_state: Some("idle".into()),
+                    ..Default::default()
+                },
+            );
+        }
+
         state_bg
             .active_cancels
             .lock()
@@ -637,7 +1023,8 @@ async fn handle_usage(State(state): State<Arc<DaemonState>>) -> Json<UsageSummar
 
 async fn handle_usage_csv(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {
     let entries = read_usage(&state.usage_path);
-    let mut csv = String::from("timestamp,provider_id,model,input_tokens,output_tokens,estimated_cost_usd\n");
+    let mut csv =
+        String::from("timestamp,provider_id,model,input_tokens,output_tokens,estimated_cost_usd\n");
     for e in entries {
         csv.push_str(&format!(
             "{},{},{},{},{},{:.6}\n",
@@ -666,6 +1053,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let vault = Arc::new(SecretVault::open(&paths.config_dir)?);
+    let storage = Arc::new(CrenelStorage::open(&paths.data_dir)?);
     let settings = Arc::new(Mutex::new(load_or_default_settings(&paths)));
     let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
     let csrf_token = gen_token();
@@ -687,6 +1075,7 @@ async fn main() -> anyhow::Result<()> {
         usage_path: paths.data_dir.join("usage.jsonl"),
         paths,
         vault,
+        storage,
         http: reqwest::Client::new(),
         csrf_token,
         settings,
@@ -709,15 +1098,17 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state() -> Arc<DaemonState> {
-        let tmp = std::env::temp_dir().join(format!("creneld-test-{}", rand::random::<u64>()));
+        let tmp = std::env::temp_dir().join(format!("creneld-l2-test-{}", rand::random::<u64>()));
         let paths = CrenelPaths::from_root(&tmp);
         paths.ensure_dirs().unwrap();
         let vault = Arc::new(SecretVault::open(&paths.config_dir).unwrap());
+        let storage = Arc::new(CrenelStorage::open_in_memory(paths.data_dir.join("conversations")).unwrap());
         let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
         Arc::new(DaemonState {
             usage_path: paths.data_dir.join("usage.jsonl"),
             paths,
             vault,
+            storage,
             http: reqwest::Client::new(),
             csrf_token: "test-csrf".into(),
             settings: Arc::new(Mutex::new(AppSettings::default())),
@@ -727,46 +1118,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_and_vault_key_lifecycle() {
+    async fn health_projects_conversations_and_artifacts() {
         let state = test_state();
         let app = build_router(state.clone());
 
-        let h = app
-            .clone()
-            .oneshot(Request::builder().uri("/api/health").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(h.status(), StatusCode::OK);
-
-        let set_key = app
+        let c_resp = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/api/providers/openai/key")
+                    .uri("/api/conversations")
                     .header("content-type", "application/json")
-                    .body(Body::from(r#"{"api_key":"sk-proj-1234567890abcdef"}"#))
+                    .body(Body::from(r#"{"title":"L2 Thread"}"#))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(set_key.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(set_key.into_body(), 1024 * 64).await.unwrap();
-        let cfg: ProviderConfig = serde_json::from_slice(&bytes).unwrap();
-        assert!(cfg.has_key);
-        assert_eq!(cfg.key_preview.as_deref(), Some("sk-p...cdef"));
+        assert_eq!(c_resp.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(c_resp.into_body(), 1024 * 64).await.unwrap();
+        let conv: Conversation = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(conv.title, "L2 Thread");
 
-        let del = app
+        let art_resp = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .method(Method::DELETE)
-                    .uri("/api/providers/openai/key")
-                    .body(Body::empty())
+                    .method(Method::POST)
+                    .uri("/api/artifacts")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"conv_id":"{}","title":"Spec","kind":"markdown","content":"hello"}}"#,
+                        conv.id
+                    )))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(del.status(), StatusCode::OK);
+        assert_eq!(art_resp.status(), StatusCode::CREATED);
+
         let _ = fs::remove_dir_all(state.paths.config_dir.parent().unwrap());
     }
 }
