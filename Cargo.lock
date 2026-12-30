@@ -390,6 +390,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crenel-scope"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crenel-storage"
 version = "0.1.0"
 dependencies = [
@@ -429,6 +437,7 @@ dependencies = [
  "crenel-llm",
  "crenel-policy",
  "crenel-scheduler",
+ "crenel-scope",
  "crenel-storage",
  "crenel-vault",
  "futures-util",

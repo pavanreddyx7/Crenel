@@ -10,6 +10,8 @@ import {
   FolderOpen,
   Terminal,
   Globe,
+  ArrowLeftRight,
+  Shield,
   Puzzle,
   FileText,
   MoreVertical,
@@ -80,6 +82,8 @@ import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { BrowserPanel, FilesPanel, ReviewPanel } from "./components/OverviewPanels";
 import { AutomationsPanel, PluginsDrawer, SubagentsPanel, TasksPanel } from "./components/L4Panels";
+import { ProxyPanel } from "./components/ProxyPanel";
+import { SecurityToolsPanel } from "./components/SecurityToolsPanel";
 import { listSubagents, listTasks } from "./lib/l4Api";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -125,7 +129,7 @@ export function App() {
   const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
   const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
   const [activePanel, setActivePanel] = React.useState<
-    "review" | "files" | "terminal" | "browser" | "plugins" | "subagents" | "tasks" | "automations" | null
+    "review" | "files" | "terminal" | "browser" | "proxy" | "security" | "plugins" | "subagents" | "tasks" | "automations" | null
   >(null);
   const [subagentCount, setSubagentCount] = React.useState(0);
   const [taskCount, setTaskCount] = React.useState(0);
@@ -1171,6 +1175,19 @@ export function App() {
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "browser" && (
         <BrowserPanel onClose={() => setActivePanel(null)} />
       )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "proxy" && (
+        <ProxyPanel
+          onClose={() => setActivePanel(null)}
+          onOpenScope={() => setActivePanel("security")}
+          onAskAgent={(prompt) => {
+            setView("chat");
+            setInput(prompt);
+          }}
+        />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "security" && (
+        <SecurityToolsPanel onClose={() => setActivePanel(null)} />
+      )}
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "plugins" && (
         <PluginsDrawer root={workspaceRoot} onClose={() => setActivePanel(null)} />
       )}
@@ -1203,12 +1220,14 @@ export function App() {
                 [FolderOpen, "Files", "files"],
                 [Terminal, "Terminal", "terminal"],
                 [Globe, "Browser", "browser"],
+                [ArrowLeftRight, "Proxy & Repeater", "proxy"],
+                [Shield, "Scope & Tools", "security"],
                 [Puzzle, "Plugins", "plugins"],
               ] as const
             )
               .filter(([, , pid]) =>
                 settings.interface_layout === "knowledge"
-                  ? pid !== "review" && pid !== "terminal"
+                  ? pid !== "review" && pid !== "terminal" && pid !== "proxy" && pid !== "security"
                   : true
               )
               .map(([Icon, label, pid]) => {
@@ -1328,6 +1347,8 @@ export function App() {
                   ["Open Files", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("files"); }],
                   ["Open Review & Audit", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("review"); }],
                   ["Open Terminal (PTY)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("terminal"); }],
+                  ["Open Proxy & Repeater (Burp-lite)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("proxy"); }],
+                  ["Open Scope & Security Tools", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("security"); }],
                   ["Open Plugins & MCP", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("plugins"); }],
                   ["Open Scheduled Tasks", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("automations"); }],
                 ] as const

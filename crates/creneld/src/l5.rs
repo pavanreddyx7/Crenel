@@ -26,6 +26,14 @@ async fn handle_diagnostics(State(state): State<Arc<DaemonState>>) -> Json<serde
     let vault_exists = state.paths.config_dir.join("vault.enc").exists();
     let providers = state.providers.lock().expect("providers lock").clone();
     let configured_providers = providers.iter().filter(|p| p.has_key).count();
+    let fabric_online = state
+        .http
+        .get(format!("{}/health", state.fabric_url.trim_end_matches('/')))
+        .timeout(std::time::Duration::from_millis(400))
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
 
     Json(serde_json::json!({
         "version": APP_VERSION,
@@ -41,6 +49,7 @@ async fn handle_diagnostics(State(state): State<Arc<DaemonState>>) -> Json<serde
             "docker": cmd_exists("docker"),
             "vault_encrypted_file": vault_exists,
             "audit_chain_valid": audit.valid,
+            "stage2_fabric_online": fabric_online,
         },
         "audit_entries": audit.total_entries,
         "configured_providers": configured_providers,

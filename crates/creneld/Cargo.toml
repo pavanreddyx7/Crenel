@@ -12,6 +12,7 @@ crenel-dlp = { path = "../crenel-dlp" }
 crenel-llm = { path = "../crenel-llm" }
 crenel-storage = { path = "../crenel-storage" }
 crenel-policy = { path = "../crenel-policy" }
+crenel-scope = { path = "../crenel-scope" }
 crenel-audit = { path = "../crenel-audit" }
 crenel-custom = { path = "../crenel-custom" }
 crenel-scheduler = { path = "../crenel-scheduler" }

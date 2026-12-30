@@ -28,6 +28,7 @@ use crenel_storage::{
 use crenel_audit::AuditLog;
 use crenel_policy::{default_rules, PermissionRule};
 use crenel_scheduler::SchedulerStore;
+use crenel_scope::ScopePolicy;
 use crenel_vault::{mask_secret, SecretVault};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,7 @@ use tracing::{info, warn};
 mod l3;
 mod l4;
 mod l5;
+mod s2;
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -48,6 +50,8 @@ pub struct DaemonState {
     pub storage: Arc<CrenelStorage>,
     pub audit: Arc<AuditLog>,
     pub scheduler: Arc<SchedulerStore>,
+    pub scope: Arc<Mutex<ScopePolicy>>,
+    pub fabric_url: String,
     pub policy_rules: Arc<Mutex<Vec<PermissionRule>>>,
     pub approvals: Arc<Mutex<Vec<l3::PendingApproval>>>,
     pub subagents: Arc<Mutex<Vec<l4::SubagentRecord>>>,
@@ -328,6 +332,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .merge(l3::routes())
         .merge(l4::routes())
         .merge(l5::routes())
+        .merge(s2::routes())
         .layer(cors)
         .with_state(state)
 }
@@ -1072,6 +1077,9 @@ async fn main() -> anyhow::Result<()> {
     let storage = Arc::new(CrenelStorage::open(&paths.data_dir)?);
     let audit = Arc::new(AuditLog::open(&paths.data_dir));
     let scheduler = Arc::new(SchedulerStore::open(&paths.config_dir));
+    let scope = Arc::new(Mutex::new(ScopePolicy::load(&paths.config_dir.join("scope.json"))));
+    let fabric_url = std::env::var("CRENEL_FABRIC_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:47822".into());
     let settings = Arc::new(Mutex::new(load_or_default_settings(&paths)));
     let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
     let csrf_token = gen_token();
@@ -1096,6 +1104,8 @@ async fn main() -> anyhow::Result<()> {
         storage,
         audit,
         scheduler,
+        scope,
+        fabric_url,
         policy_rules: Arc::new(Mutex::new(default_rules())),
         approvals: Arc::new(Mutex::new(Vec::new())),
         subagents: Arc::new(Mutex::new(Vec::new())),
@@ -1129,6 +1139,7 @@ mod tests {
         let storage = Arc::new(CrenelStorage::open_in_memory(paths.data_dir.join("conversations")).unwrap());
         let audit = Arc::new(AuditLog::open(&paths.data_dir));
         let scheduler = Arc::new(SchedulerStore::open(&paths.config_dir));
+        let scope = Arc::new(Mutex::new(ScopePolicy::default()));
         let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
         Arc::new(DaemonState {
             usage_path: paths.data_dir.join("usage.jsonl"),
@@ -1137,6 +1148,8 @@ mod tests {
             storage,
             audit,
             scheduler,
+            scope,
+            fabric_url: "http://127.0.0.1:47822".into(),
             policy_rules: Arc::new(Mutex::new(default_rules())),
             approvals: Arc::new(Mutex::new(Vec::new())),
             subagents: Arc::new(Mutex::new(Vec::new())),

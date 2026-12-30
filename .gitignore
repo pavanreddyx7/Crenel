@@ -2,9 +2,10 @@
 node_modules/
 .pnpm-store/
 
-# Rust / Tauri
+# Rust / Tauri / Go binaries
 target/
 apps/desktop/src-tauri/target/
+services/tool-fabric-go/crenel-fabric-go
 
 # Frontend builds
 dist/

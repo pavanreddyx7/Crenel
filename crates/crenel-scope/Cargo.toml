@@ -1,0 +1,10 @@
+[package]
+name = "crenel-scope"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hard non-LLM engagement scope gatekeeper for Stage 2 security tools and MITM proxy"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
