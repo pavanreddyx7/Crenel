@@ -6,8 +6,10 @@ export CRENEL_DAEMON_ADDR="${CRENEL_DAEMON_ADDR:-127.0.0.1:47821}"
 export CRENEL_FABRIC_ADDR="${CRENEL_FABRIC_ADDR:-127.0.0.1:47822}"
 export CRENEL_PROXY_ADDR="${CRENEL_PROXY_ADDR:-127.0.0.1:8080}"
 
-if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]] || [[ -n "${VIRTUAL_MACHINE:-}" ]]; then
+if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]] || [[ -n "${VIRTUAL_MACHINE:-}" ]] || (command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt -q 2>/dev/null); then
   export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+  export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
+  export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
 fi
 
 pids=()
