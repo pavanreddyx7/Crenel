@@ -233,8 +233,8 @@ mod tests {
             .join("catalog");
         let cat = load_catalog(&catalog_dir);
         assert!(
-            cat.len() >= 250,
-            "expected >= 250 catalog manifests, got {}",
+            cat.len() >= 300,
+            "expected >= 300 catalog manifests, got {}",
             cat.len()
         );
 

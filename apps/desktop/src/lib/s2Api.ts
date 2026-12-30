@@ -71,6 +71,8 @@ export interface ToolSpec {
   binary: string;
   category: string;
   risk_tier: RiskTier;
+  parser?: string;
+  default_args?: string;
   description: string;
   installed: boolean;
   path?: string;
@@ -215,6 +217,12 @@ export const cancelJob = (id: string) =>
   req<{ ok: boolean }>(`/api/s2/jobs/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
   });
+
+export const ingestJobOutput = (id: string) =>
+  req<{ format: string; created: number; deduplicated: number }>(
+    `/api/s2/jobs/${encodeURIComponent(id)}/ingest`,
+    { method: "POST" }
+  );
 
 // --- Stage 2 S2: Profiles, Agent Presets, Findings, Attack Graph & Reports ---
 

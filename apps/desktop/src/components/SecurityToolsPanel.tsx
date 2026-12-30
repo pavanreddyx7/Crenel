@@ -4,6 +4,7 @@ import {
   cancelJob,
   checkScope,
   getScope,
+  ingestJobOutput,
   listJobs,
   listTools,
   putScope,
@@ -341,7 +342,14 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
                       type="button"
                       onClick={() => {
                         setRunTool(t);
-                        setRunArgs(t.id === "curl" ? `-I ${runTarget}` : "");
+                        let host = runTarget;
+                        try {
+                          host = new URL(runTarget).hostname || runTarget;
+                        } catch {
+                          host = runTarget.replace(/^https?:\/\//i, "").split("/")[0] || runTarget;
+                        }
+                        const tpl = t.default_args || "";
+                        setRunArgs(tpl.replace(/\{target\}/g, runTarget).replace(/\{host\}/g, host));
                       }}
                       className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-white"
                       style={{ backgroundColor: "var(--accent)" }}
@@ -408,6 +416,21 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
                   <span className="font-mono text-[10px]" style={{ color: j.status === "completed" ? "var(--status-ok)" : j.status === "running" ? "var(--accent)" : "var(--status-err)" }}>
                     {j.status}
                   </span>
+                  {j.status !== "running" && j.output && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void ingestJobOutput(j.id)
+                          .then((r) => setMsg(`Parsed ${r.format}: ${r.created} new, ${r.deduplicated} dup`))
+                          .catch((e) => setErr(String(e)))
+                      }
+                      className="rounded px-1.5 py-0.5 text-[10px]"
+                      style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
+                      title="Auto-parse output into Findings DB"
+                    >
+                      → Findings
+                    </button>
+                  )}
                   {j.status === "running" && (
                     <button type="button" onClick={() => void cancelJob(j.id)} className="rounded p-0.5" style={{ color: "var(--status-err)" }} title="Cancel job">
                       <Square className="h-3 w-3 fill-current" />

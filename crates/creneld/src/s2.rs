@@ -32,6 +32,7 @@ pub fn routes() -> Router<Arc<DaemonState>> {
         .route("/api/s2/jobs", get(handle_list_jobs).post(handle_start_job))
         .route("/api/s2/jobs/{id}", get(handle_get_job))
         .route("/api/s2/jobs/{id}/cancel", post(handle_cancel_job))
+        .route("/api/s2/jobs/{id}/ingest", post(handle_ingest_job))
         .route("/api/s2/browser/launch", post(handle_launch_proxied_browser))
 }
 
@@ -503,6 +504,57 @@ async fn handle_cancel_job(
         None,
     )
     .await
+}
+
+async fn handle_ingest_job(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    let (_, Json(job)) = forward_json(
+        &state,
+        reqwest::Method::GET,
+        &format!("/api/jobs/{id}"),
+        None,
+    )
+    .await?;
+    let output = job
+        .get("output")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (fmt, items) = crenel_sec::parsers::parse_auto("auto", &output).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("could not auto-parse job output: {e}") })),
+        )
+    })?;
+    let mut created = 0usize;
+    let mut deduplicated = 0usize;
+    for item in items {
+        match state.storage.upsert_finding(item) {
+            Ok((_, true)) => created += 1,
+            Ok((_, false)) => deduplicated += 1,
+            Err(e) => {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                ));
+            }
+        }
+    }
+    let _ = state.audit.append(
+        "user",
+        "job_output_ingested",
+        &serde_json::json!({ "job_id": id, "format": fmt, "created": created, "deduplicated": deduplicated }),
+    );
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "format": fmt,
+            "created": created,
+            "deduplicated": deduplicated
+        })),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
