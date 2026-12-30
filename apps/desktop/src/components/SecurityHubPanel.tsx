@@ -16,18 +16,25 @@ import {
   createEdge,
   createFinding,
   deleteEdge,
+  deleteEvidence,
   deleteFinding,
   getGraph,
   getMarkdownReport,
   getMermaidReport,
   ingestFindings,
   listAgentPresets,
+  listEvidence,
   listProfiles,
+  listSecuritySkills,
   patchFindingStatus,
   sarifReportUrl,
   searchToolRouter,
+  storeEvidence,
   suggestProfiles,
   upsertAsset,
+  verifyEvidence,
+  type EvidenceRecord,
+  type EvidenceVerifyResult,
   type FindingRecord,
   type GraphSnapshot,
   type ProfileSuggestion,
@@ -35,10 +42,11 @@ import {
   type RouterSearchResult,
   type SecurityAgentPreset,
   type SecurityProfile,
+  type SecuritySkill,
 } from "../lib/s2Api";
 import { spawnSubagent } from "../lib/l4Api";
 
-type HubTab = "findings" | "graph" | "profiles" | "router" | "reports";
+type HubTab = "findings" | "graph" | "profiles" | "router" | "evidence" | "reports";
 
 function sevColor(sev: string): string {
   switch (sev) {
@@ -97,6 +105,13 @@ export function SecurityHubPanel({
   const [routerMaxRisk, setRouterMaxRisk] = React.useState<RiskTier>("active_safe");
   const [routerRes, setRouterRes] = React.useState<RouterSearchResult | null>(null);
 
+  // S8: Evidence Vault & Built-in Security Skills
+  const [evidence, setEvidence] = React.useState<EvidenceRecord[]>([]);
+  const [skills, setSkills] = React.useState<SecuritySkill[]>([]);
+  const [evLabel, setEvLabel] = React.useState("");
+  const [evContent, setEvContent] = React.useState("");
+  const [evVerify, setEvVerify] = React.useState<Record<string, EvidenceVerifyResult>>({});
+
   const flash = (m: string) => {
     setNotice(m);
     window.setTimeout(() => setNotice(null), 2800);
@@ -136,6 +151,14 @@ export function SecurityHubPanel({
         limit: 12,
       })
         .then(setRouterRes)
+        .catch((e) => setErr(String(e)));
+    }
+    if (tab === "evidence") {
+      void Promise.all([listEvidence(), listSecuritySkills()])
+        .then(([ev, sk]) => {
+          setEvidence(ev.evidence);
+          setSkills(sk.skills);
+        })
         .catch((e) => setErr(String(e)));
     }
   }, [tab, selectedProfile, routerQ, routerMaxRisk, graph.findings.length, graph.edges.length]);
@@ -271,6 +294,7 @@ export function SecurityHubPanel({
             ["graph", `Graph (${graph.edges.length})`],
             ["profiles", "Profiles"],
             ["router", "Router"],
+            ["evidence", "Vault"],
             ["reports", "Reports"],
           ] as const
         ).map(([id, label]) => (
@@ -671,6 +695,115 @@ export function SecurityHubPanel({
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {tab === "evidence" && (
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3 text-[12px]">
+          <div className="space-y-1.5 rounded-lg p-2.5" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+            <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Evidence Vault (SHA-256 Content-Addressed)
+            </div>
+            <input
+              value={evLabel}
+              onChange={(e) => setEvLabel(e.target.value)}
+              placeholder="Evidence label (e.g. BOLA replay response)"
+              className="w-full rounded px-2 py-1 text-[11px] outline-none"
+              style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+            />
+            <textarea
+              rows={3}
+              value={evContent}
+              onChange={(e) => setEvContent(e.target.value)}
+              placeholder="Paste raw PoC, HTTP trace, or log excerpt..."
+              className="w-full rounded p-1.5 font-mono text-[10.5px] outline-none"
+              style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!evLabel.trim() || !evContent.trim()) return;
+                void storeEvidence({ label: evLabel, kind: "poc", content: evContent })
+                  .then(() => {
+                    setEvLabel("");
+                    setEvContent("");
+                    flash("Evidence hashed & saved (0600)");
+                    return listEvidence().then((r) => setEvidence(r.evidence));
+                  })
+                  .catch((e) => setErr(String(e)));
+              }}
+              className="rounded px-2.5 py-1 text-[11px] font-semibold text-white"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              Store Evidence
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {evidence.map((ev) => {
+              const vr = evVerify[ev.id];
+              return (
+                <div key={ev.id} className="rounded-lg p-2" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold" style={{ color: "var(--text-primary)" }}>{ev.label}</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void verifyEvidence(ev.id)
+                            .then((res) => setEvVerify((p) => ({ ...p, [ev.id]: res })))
+                            .catch((e) => setErr(String(e)))
+                        }
+                        className="rounded px-1.5 py-0.5 text-[10px]"
+                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)" }}
+                      >
+                        Verify
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteEvidence(ev.id).then(() => listEvidence().then((r) => setEvidence(r.evidence)))}
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[9.5px]" style={{ color: "var(--text-muted)" }}>
+                    sha256: {ev.sha256} ({ev.size_bytes} B)
+                  </div>
+                  {vr && (
+                    <div className="mt-1 font-mono text-[10px]" style={{ color: vr.intact ? "var(--status-ok)" : "var(--status-err)" }}>
+                      {vr.intact ? "INTACT — SHA-256 verified" : "TAMPERED / MISSING"}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="border-t pt-2" style={{ borderColor: "var(--border-subtle)" }}>
+            <div className="mb-1.5 text-[11.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Built-in Security Skills ({skills.length})
+            </div>
+            <div className="space-y-1.5">
+              {skills.map((sk) => (
+                <div key={sk.name} className="rounded-lg p-2" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-semibold" style={{ color: "var(--accent)" }}>{sk.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onSaveArtifact(`Skill: ${sk.name}`, "markdown", sk.content)}
+                      className="rounded px-1.5 py-0.5 text-[10px]"
+                      style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}
+                    >
+                      Open
+                    </button>
+                  </div>
+                  <p className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-secondary)" }}>{sk.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 

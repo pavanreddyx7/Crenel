@@ -37,6 +37,14 @@ pub fn routes() -> Router<Arc<DaemonState>> {
         .route("/api/s2/findings/ingest", post(handle_ingest_findings))
         .route("/api/s2/router/categories", get(handle_router_categories))
         .route("/api/s2/router/search", post(handle_router_search))
+        // S8: Evidence Vault & Built-in Security Skills
+        .route(
+            "/api/s2/evidence",
+            get(handle_list_evidence).post(handle_store_evidence),
+        )
+        .route("/api/s2/evidence/{id}/verify", get(handle_verify_evidence))
+        .route("/api/s2/evidence/{id}", delete(handle_delete_evidence))
+        .route("/api/s2/skills", get(handle_list_sec_skills))
         // Asset & Attack-Path Graph
         .route("/api/s2/graph", get(handle_graph))
         .route("/api/s2/assets", post(handle_upsert_asset))
@@ -442,4 +450,102 @@ async fn handle_router_search(Json(req): Json<RouterSearchReq>) -> Json<serde_js
         req.limit,
     );
     Json(serde_json::to_value(resp).unwrap_or_default())
+}
+
+// --- S8: Evidence Vault & Built-in Security Skills ---
+
+async fn handle_list_evidence(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let items = state.storage.list_evidence().map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "evidence": items })))
+}
+
+#[derive(Debug, Deserialize)]
+struct StoreEvidenceReq {
+    label: String,
+    #[serde(default = "default_note")]
+    kind: String,
+    #[serde(default)]
+    finding_id: String,
+    #[serde(default = "default_manual")]
+    source: String,
+    content: String,
+}
+
+fn default_note() -> String {
+    "note".into()
+}
+
+async fn handle_store_evidence(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<StoreEvidenceReq>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let safe_content = if req.source == "proxy" {
+        redact(&mask_headers_simple(&req.content)).redacted_text
+    } else {
+        req.content
+    };
+    let rec = state
+        .storage
+        .store_evidence(&req.label, &req.kind, &req.finding_id, &req.source, &safe_content)
+        .map_err(db_err)?;
+    let _ = state.audit.append(
+        "user",
+        "evidence_stored",
+        &serde_json::json!({ "id": rec.id, "sha256": rec.sha256, "label": rec.label }),
+    );
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "evidence": rec }))))
+}
+
+async fn handle_verify_evidence(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match state.storage.verify_evidence(&id).map_err(db_err)? {
+        Some(res) => Ok(Json(serde_json::to_value(res).unwrap_or_default())),
+        None => Err((StatusCode::NOT_FOUND, "evidence not found".into())),
+    }
+}
+
+async fn handle_delete_evidence(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ok = state.storage.delete_evidence(&id).map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "deleted": ok })))
+}
+
+async fn handle_list_sec_skills() -> Json<serde_json::Value> {
+    let skills_dir = resolve_catalog_dir().join("skills");
+    let mut skills = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&skills_dir) {
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let md_path = entry.path().join("SKILL.md");
+            if let Ok(raw) = std::fs::read_to_string(&md_path) {
+                let mut name = entry.file_name().to_string_lossy().to_string();
+                let mut description = String::new();
+                if let Some(rest) = raw.strip_prefix("---\n") {
+                    if let Some((fm, _)) = rest.split_once("\n---") {
+                        for line in fm.lines() {
+                            if let Some(v) = line.strip_prefix("name:") {
+                                name = v.trim().to_string();
+                            } else if let Some(v) = line.strip_prefix("description:") {
+                                description = v.trim().to_string();
+                            }
+                        }
+                    }
+                }
+                skills.push(serde_json::json!({
+                    "name": name,
+                    "description": description,
+                    "path": md_path.display().to_string(),
+                    "content": raw
+                }));
+            }
+        }
+    }
+    Json(serde_json::json!({ "skills": skills }))
 }

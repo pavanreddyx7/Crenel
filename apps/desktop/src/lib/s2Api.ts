@@ -455,3 +455,57 @@ export const launchProxiedBrowser = (url: string, proxy_addr?: string) =>
     }
   );
 
+// --- Stage 2 S8: Evidence Vault & Built-in Security Skills ---
+
+export interface EvidenceRecord {
+  id: string;
+  sha256: string;
+  label: string;
+  kind: string;
+  size_bytes: number;
+  finding_id: string;
+  source: string;
+  created_at: number;
+}
+
+export interface EvidenceVerifyResult {
+  id: string;
+  intact: boolean;
+  expected_sha256: string;
+  actual_sha256: string;
+  preview: string;
+}
+
+export interface SecuritySkill {
+  name: string;
+  description: string;
+  path: string;
+  content: string;
+}
+
+export const listEvidence = () =>
+  req<{ evidence: EvidenceRecord[] }>("/api/s2/evidence");
+
+export const storeEvidence = (payload: {
+  label: string;
+  kind: string;
+  content: string;
+  finding_id?: string;
+  source?: string;
+}) =>
+  req<{ evidence: EvidenceRecord }>("/api/s2/evidence", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const verifyEvidence = (id: string) =>
+  req<EvidenceVerifyResult>(`/api/s2/evidence/${encodeURIComponent(id)}/verify`);
+
+export const deleteEvidence = (id: string) =>
+  req<{ deleted: boolean }>(`/api/s2/evidence/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+
+export const listSecuritySkills = () =>
+  req<{ skills: SecuritySkill[] }>("/api/s2/skills");
+

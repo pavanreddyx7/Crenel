@@ -8,7 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod evidence;
 pub mod sec;
+pub use evidence::*;
 pub use sec::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +213,7 @@ impl CrenelStorage {
             "#,
         )?;
         sec::migrate_stage2(&conn)?;
+        evidence::migrate_evidence(&conn)?;
         Ok(())
     }
 
