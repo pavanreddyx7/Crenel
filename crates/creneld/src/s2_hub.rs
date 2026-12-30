@@ -397,7 +397,7 @@ async fn handle_ingest_findings(
     })))
 }
 
-fn resolve_catalog_dir() -> std::path::PathBuf {
+pub fn resolve_catalog_dir() -> std::path::PathBuf {
     if let Ok(custom) = std::env::var("CRENEL_CATALOG_DIR") {
         return std::path::PathBuf::from(custom);
     }

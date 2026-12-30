@@ -29,10 +29,15 @@ pub fn parse_auto(format: &str, payload: &str) -> Result<(String, Vec<NewFinding
         "semgrep" => Ok(("semgrep".into(), parse_semgrep_json(payload)?)),
         "gitleaks" => Ok(("gitleaks".into(), parse_gitleaks_json(payload)?)),
         "trivy" => Ok(("trivy".into(), parse_trivy_json(payload)?)),
+        "nmap" | "nmap_xml" => Ok(("nmap".into(), parse_nmap_xml(payload)?)),
+        "ffuf" => Ok(("ffuf".into(), parse_ffuf_json(payload)?)),
         "auto" | "" => {
             let trimmed = payload.trim();
             if trimmed.is_empty() {
                 return Err("empty payload".into());
+            }
+            if trimmed.starts_with('<') && trimmed.contains("<nmaprun") {
+                return Ok(("nmap".into(), parse_nmap_xml(trimmed)?));
             }
             if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
                 if val.get("runs").is_some()
@@ -48,6 +53,17 @@ pub fn parse_auto(format: &str, payload: &str) -> Result<(String, Vec<NewFinding
                     return Ok(("trivy".into(), parse_trivy_val(&val)));
                 }
                 if val.get("results").and_then(|v| v.as_array()).is_some() {
+                    // Distinguish ffuf (`commandline` or result `position`/`status`) vs Semgrep
+                    let is_ffuf = val.get("commandline").is_some()
+                        || val
+                            .get("results")
+                            .and_then(|v| v.as_array())
+                            .and_then(|a| a.first())
+                            .map(|o| o.get("status").is_some() && o.get("url").is_some())
+                            .unwrap_or(false);
+                    if is_ffuf {
+                        return Ok(("ffuf".into(), parse_ffuf_val(&val)));
+                    }
                     return Ok(("semgrep".into(), parse_semgrep_val(&val)));
                 }
                 if val
@@ -340,4 +356,125 @@ mod tests {
         assert!(!items[0].evidence.contains("AKIASECRETVALUE12345"));
         assert!(items[0].evidence.contains("[REDACTED:GITLEAKS]"));
     }
+
+    #[test]
+    fn parses_nmap_xml_and_ffuf_json() {
+        let nmap = r#"<?xml version="1.0"?><nmaprun><host><address addr="10.0.0.5" addrtype="ipv4"/><ports><port protocol="tcp" portid="443"><state state="open"/><service name="https" product="nginx" version="1.26"/></port><port protocol="tcp" portid="22"><state state="closed"/><service name="ssh"/></port></ports></host></nmaprun>"#;
+        let (fmt, items) = parse_auto("auto", nmap).unwrap();
+        assert_eq!(fmt, "nmap");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].asset, "10.0.0.5");
+        assert!(items[0].title.contains("443/tcp"));
+
+        let ffuf = r#"{"commandline":"ffuf -u http://127.0.0.1/FUZZ","results":[{"input":{"FUZZ":"admin"},"status":200,"length":1024,"words":55,"url":"http://127.0.0.1/admin"}]}"#;
+        let (fmt, items) = parse_auto("auto", ffuf).unwrap();
+        assert_eq!(fmt, "ffuf");
+        assert_eq!(items.len(), 1);
+        assert!(items[0].title.contains("admin"));
+    }
+}
+
+fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')?;
+    Some(&tag[start..start + end])
+}
+
+pub fn parse_nmap_xml(payload: &str) -> Result<Vec<NewFindingInput>, String> {
+    if !payload.contains("<nmaprun") {
+        return Err("invalid Nmap XML (missing <nmaprun>)".into());
+    }
+    let mut out = Vec::new();
+    for host_chunk in payload.split("<host").skip(1) {
+        let host_end = host_chunk.find("</host>").unwrap_or(host_chunk.len());
+        let host_body = &host_chunk[..host_end];
+        let addr = host_body
+            .split("<address")
+            .skip(1)
+            .filter_map(|t| {
+                let end = t.find('>').unwrap_or(t.len());
+                xml_attr(&t[..end], "addr")
+            })
+            .next()
+            .unwrap_or("unknown");
+
+        for port_chunk in host_body.split("<port ").skip(1) {
+            let p_end = port_chunk.find("</port>").unwrap_or(port_chunk.len());
+            let pb = &port_chunk[..p_end];
+            if !pb.contains("state=\"open\"") {
+                continue;
+            }
+            let header_end = pb.find('>').unwrap_or(pb.len());
+            let port_id = xml_attr(&pb[..header_end], "portid").unwrap_or("0");
+            let proto = xml_attr(&pb[..header_end], "protocol").unwrap_or("tcp");
+            let (svc_name, product, version) = pb
+                .split("<service")
+                .nth(1)
+                .map(|s| {
+                    let se = s.find('>').unwrap_or(s.len());
+                    let tag = &s[..se];
+                    (
+                        xml_attr(tag, "name").unwrap_or("unknown"),
+                        xml_attr(tag, "product").unwrap_or(""),
+                        xml_attr(tag, "version").unwrap_or(""),
+                    )
+                })
+                .unwrap_or(("unknown", "", ""));
+            let detail = format!("{svc_name} {product} {version}").trim().to_string();
+            out.push(NewFindingInput {
+                title: format!("Open Service {port_id}/{proto} ({svc_name})"),
+                severity: "info".into(),
+                cvss: 0.0,
+                cwe: String::new(),
+                owasp: String::new(),
+                asset: addr.to_string(),
+                endpoint: format!("{proto}://{addr}:{port_id}"),
+                tool_source: "nmap".into(),
+                evidence: format!("host={addr} port={port_id}/{proto} service={detail}"),
+                remediation: "Verify service is intentionally exposed and patched to a supported version.".into(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn parse_ffuf_json(payload: &str) -> Result<Vec<NewFindingInput>, String> {
+    let val: Value = serde_json::from_str(payload).map_err(|e| format!("invalid ffuf JSON: {e}"))?;
+    Ok(parse_ffuf_val(&val))
+}
+
+fn parse_ffuf_val(val: &Value) -> Vec<NewFindingInput> {
+    let mut out = Vec::new();
+    let Some(results) = val.get("results").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for r in results {
+        let url = r.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let status = r.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
+        let len = r.get("length").and_then(|v| v.as_u64()).unwrap_or(0);
+        let fuzz = r
+            .get("input")
+            .and_then(|i| i.get("FUZZ"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("path");
+        let sev = if status == 200 && ["admin", "backup", ".env", ".git", "debug", "swagger"].iter().any(|k| url.to_ascii_lowercase().contains(k)) {
+            "medium"
+        } else {
+            "info"
+        };
+        out.push(NewFindingInput {
+            title: format!("Discovered Endpoint: {fuzz} (HTTP {status})"),
+            severity: sev.into(),
+            cvss: default_cvss(sev),
+            cwe: if sev == "medium" { "CWE-200".into() } else { String::new() },
+            owasp: String::new(),
+            asset: url.split('/').nth(2).unwrap_or(url).to_string(),
+            endpoint: url.to_string(),
+            tool_source: "ffuf".into(),
+            evidence: format!("url={url} status={status} length={len}"),
+            remediation: "Confirm discovered endpoint requires proper authentication and exposes no sensitive files.".into(),
+        });
+    }
+    out
 }

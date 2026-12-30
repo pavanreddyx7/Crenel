@@ -370,6 +370,8 @@ export function SecurityHubPanel({
                     <option value="semgrep">Semgrep JSON</option>
                     <option value="gitleaks">Gitleaks JSON</option>
                     <option value="trivy">Trivy JSON</option>
+                    <option value="nmap">Nmap XML</option>
+                    <option value="ffuf">ffuf JSON</option>
                   </select>
                   <button
                     type="button"

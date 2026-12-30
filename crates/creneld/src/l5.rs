@@ -53,6 +53,7 @@ async fn handle_diagnostics(State(state): State<Arc<DaemonState>>) -> Json<serde
         },
         "audit_entries": audit.total_entries,
         "configured_providers": configured_providers,
+        "catalog_tools": crenel_sec::router::load_catalog(&crate::s2_hub::resolve_catalog_dir()).len(),
         "stage2_seam": {
             "ready": true,
             "go_fabric_default": "127.0.0.1:47822",

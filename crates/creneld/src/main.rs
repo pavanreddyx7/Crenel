@@ -1205,4 +1205,79 @@ mod tests {
 
         let _ = fs::remove_dir_all(state.paths.config_dir.parent().unwrap());
     }
+
+    #[tokio::test]
+    async fn self_security_regression_suite() {
+        // 1. Scope blocks spoofed wildcard domains, excluded paths, and intrusive tiers
+        let mut scope = ScopePolicy::default();
+        scope.allowed_domains = vec!["*.example.com".into()];
+        scope.allowed_cidrs = vec![];
+        assert!(!scope.check_target("https://evil-example.com/", None).allowed);
+        assert!(!scope.check_target("https://api.example.com/payments/live-charge", None).allowed);
+        assert!(!scope.check_target("https://api.example.com/ok", Some(crenel_scope::RiskTier::ExploitVerify)).allowed);
+
+        // 2. Policy engine enforces strict Deny > Ask > Allow
+        let rules = vec![
+            PermissionRule::new(crenel_policy::RuleEffect::Allow, "command(rm)"),
+            PermissionRule::new(crenel_policy::RuleEffect::Deny, "command(rm -rf)"),
+        ];
+        assert_eq!(
+            crenel_policy::evaluate(&rules, "command", "rm -rf /").decision,
+            crenel_policy::PolicyDecision::Deny
+        );
+
+        // 3. DLP redacts cloud API keys and JWTs
+        let dlp = crenel_dlp::redact("key=sk-proj-1234567890abcdefghijklmnop");
+        assert!(!dlp.redacted_text.contains("sk-proj-"));
+        assert!(dlp.total_redactions >= 1);
+
+        // 4. Audit chain detects historical tampering
+        let tmp = std::env::temp_dir().join(format!("crenel-selfsec-{}", rand::random::<u64>()));
+        let audit = AuditLog::open(&tmp);
+        audit.append("user", "evt1", &serde_json::json!({"ok": true})).unwrap();
+        assert!(audit.verify_chain().valid);
+        let log_path = tmp.join("audit.log.jsonl");
+        let tampered = fs::read_to_string(&log_path).unwrap().replace("true", "false");
+        fs::write(&log_path, tampered).unwrap();
+        assert!(!audit.verify_chain().valid);
+        let _ = fs::remove_dir_all(&tmp);
+
+        // 5. Cron scheduler always forces disabled on creation
+        let stmp = std::env::temp_dir().join(format!("crenel-selfsec-sched-{}", rand::random::<u64>()));
+        let sched = SchedulerStore::open(&stmp);
+        let auto = sched.create("Test", "CRON_TZ=UTC 0 * * * *", "echo hi", false).unwrap();
+        assert!(!auto.enabled);
+        let _ = fs::remove_dir_all(&stmp);
+
+        // 6. creneld rejects file:// and out-of-scope URLs on browser launch & repeater
+        let state = test_state();
+        let app = build_router(state.clone());
+        let r_file = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/s2/browser/launch")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"file:///etc/passwd"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_file.status(), StatusCode::BAD_REQUEST);
+
+        let r_oos = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/s2/repeater/send")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"scheme":"https","host":"evil.example.com","raw_request":"GET / HTTP/1.1\r\nHost: evil.example.com\r\n\r\n"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_oos.status(), StatusCode::FORBIDDEN);
+        let _ = fs::remove_dir_all(state.paths.config_dir.parent().unwrap());
+    }
 }
