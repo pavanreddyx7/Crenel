@@ -1,0 +1,18 @@
+[package]
+name = "crenel-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified BYOK multi-LLM streaming router (OpenAI/Codex, Claude, Gemini, DeepSeek, OpenRouter, Custom, Ollama)"
+
+[dependencies]
+crenel-core = { path = "../crenel-core" }
+async-trait.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+zeroize.workspace = true

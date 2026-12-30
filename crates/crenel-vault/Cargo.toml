@@ -1,0 +1,16 @@
+[package]
+name = "crenel-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-plaintext encrypted secret vault (Argon2id + AES-256-GCM + Zeroizing)"
+
+[dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+base64.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

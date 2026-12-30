@@ -1,0 +1,14 @@
+{
+  "name": "crenel-core-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/*"],
+  "scripts": {
+    "dev:desktop": "npm --workspace=@crenel/desktop run dev",
+    "build:desktop": "npm --workspace=@crenel/desktop run build",
+    "typecheck:desktop": "npm --workspace=@crenel/desktop run typecheck",
+    "dev": "./scripts/dev-web.sh",
+    "test:rust": "cargo test --workspace",
+    "build:rust": "cargo build --workspace"
+  }
+}

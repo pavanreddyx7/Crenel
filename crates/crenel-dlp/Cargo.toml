@@ -1,0 +1,10 @@
+[package]
+name = "crenel-dlp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pre-send DLP secret & PII redactor for cloud LLM calls"
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true

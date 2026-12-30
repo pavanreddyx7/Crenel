@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Rust / Tauri
+target/
+apps/desktop/src-tauri/target/
+
+# Frontend builds
+dist/
+apps/desktop/dist/
+.vite/
+
+# Local runtime state & secrets (NEVER commit)
+.crenel/
+*.db
+*.db-wal
+*.db-shm
+*.enc
+*.key
+*.pem
+*.token
+.env
+.env.*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+*.log
