@@ -493,17 +493,58 @@ async fn handle_test_provider(
     Ok(Json(result))
 }
 
+async fn probe_ollama_models(http: &reqwest::Client, base_url: &str) -> Option<Vec<String>> {
+    let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
+    let resp = http
+        .get(&url)
+        .timeout(Duration::from_millis(400))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let models = body
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("name").and_then(|v| v.as_str()).map(String::from))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(models)
+}
+
 async fn handle_list_models(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
     let list = state.providers.lock().expect("providers lock").clone();
     let mut items = Vec::new();
     for cfg in list {
-        let models: Vec<String> = if !cfg.discovered_models.is_empty() {
-            cfg.discovered_models.clone()
+        if !cfg.enabled {
+            continue;
+        }
+        let models: Vec<String> = if cfg.id.is_local() {
+            match probe_ollama_models(&state.http, &cfg.base_url).await {
+                Some(live) if !live.is_empty() => live,
+                _ => continue,
+            }
         } else {
-            pricing::suggested_models(cfg.id.as_str())
-                .into_iter()
-                .map(|s| s.to_string())
-                .collect()
+            if !cfg.has_key {
+                continue;
+            }
+            let mut m: Vec<String> = if !cfg.discovered_models.is_empty() {
+                cfg.discovered_models.clone()
+            } else {
+                pricing::suggested_models(cfg.id.as_str())
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            if cfg.id == ProviderId::Openrouter && !m.iter().any(|x| x == "openrouter/free") {
+                m.insert(0, "openrouter/free".to_string());
+            }
+            m
         };
         for m in models {
             let p = pricing::lookup_price(cfg.id.as_str(), &m);
@@ -511,7 +552,8 @@ async fn handle_list_models(State(state): State<Arc<DaemonState>>) -> Json<serde
                 "provider_id": cfg.id.as_str(),
                 "provider_name": cfg.display_name,
                 "model": m,
-                "has_key": cfg.has_key,
+                "has_key": true,
+                "connected": true,
                 "is_local": cfg.id.is_local(),
                 "input_per_1m": p.input_per_1m,
                 "output_per_1m": p.output_per_1m,
@@ -856,11 +898,44 @@ async fn handle_chat_stream(
         if req.use_fallback {
             for fb in &settings.fallback_chain {
                 if fb != &req.provider_id && (!settings.local_only || fb.is_local()) {
-                    let fb_model = pricing::suggested_models(fb.as_str())
-                        .first()
-                        .copied()
-                        .unwrap_or("default")
-                        .to_string();
+                    let cfg_opt = state_bg
+                        .providers
+                        .lock()
+                        .expect("providers lock")
+                        .iter()
+                        .find(|c| &c.id == fb)
+                        .cloned();
+                    let Some(cfg) = cfg_opt else { continue };
+                    if !cfg.enabled {
+                        continue;
+                    }
+                    let fb_model = if cfg.id.is_local() {
+                        match probe_ollama_models(&state_bg.http, &cfg.base_url).await {
+                            Some(live) if !live.is_empty() => live[0].clone(),
+                            _ => continue,
+                        }
+                    } else {
+                        let has_key = state_bg
+                            .vault
+                            .get(&vault_key_name(fb))
+                            .ok()
+                            .flatten()
+                            .is_some();
+                        if !has_key {
+                            continue;
+                        }
+                        if fb == &ProviderId::Openrouter {
+                            "openrouter/free".to_string()
+                        } else if !cfg.discovered_models.is_empty() {
+                            cfg.discovered_models[0].clone()
+                        } else {
+                            pricing::suggested_models(fb.as_str())
+                                .first()
+                                .copied()
+                                .unwrap_or("default")
+                                .to_string()
+                        }
+                    };
                     candidates.push((fb.clone(), fb_model));
                 }
             }
@@ -871,6 +946,8 @@ async fn handle_chat_stream(
         let mut final_in = 0u64;
         let mut final_out = 0u64;
         let mut final_cost = 0.0;
+        let mut last_error: Option<(String, String)> = None;
+        let mut emitted_any = false;
 
         for (idx, (pid, model_name)) in candidates.iter().enumerate() {
             let cfg_opt = state_bg
@@ -886,9 +963,6 @@ async fn handle_chat_stream(
             } else {
                 state_bg.vault.get(&vault_key_name(pid)).ok().flatten()
             };
-            if !cfg.id.is_local() && key.is_none() && idx > 0 {
-                continue;
-            }
             if idx > 0 {
                 let _ = sse_tx
                     .send(Ok(Event::default().event("fallback").data(
@@ -926,6 +1000,7 @@ async fn handle_chat_stream(
                     }
                     UnifiedStreamEvent::TextDelta { delta } => {
                         emitted_text = true;
+                        emitted_any = true;
                         full_text.push_str(&delta);
                         let _ = sse_tx
                             .send(Ok(Event::default()
@@ -973,6 +1048,7 @@ async fn handle_chat_stream(
                             .await;
                     }
                     UnifiedStreamEvent::Error { code, message } => {
+                        last_error = Some((code.clone(), message.clone()));
                         if !emitted_text && idx + 1 < candidates.len() && req.use_fallback {
                             failed_early = true;
                             break;
@@ -986,7 +1062,17 @@ async fn handle_chat_stream(
                 }
             }
             if !failed_early {
+                last_error = None;
                 break;
+            }
+        }
+        if !emitted_any {
+            if let Some((code, message)) = last_error {
+                let _ = sse_tx
+                    .send(Ok(Event::default().event("error").data(
+                        serde_json::json!({ "code": code, "message": message }).to_string(),
+                    )))
+                    .await;
             }
         }
 

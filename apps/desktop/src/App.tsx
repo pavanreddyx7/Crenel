@@ -94,12 +94,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   interface_layout: "engineering",
   conversation_width: "default",
-  default_provider: "ollama",
-  default_model: "llama3.2",
+  default_provider: "openrouter",
+  default_model: "openrouter/free",
   default_effort: "medium",
   dlp_enabled: true,
   local_only: false,
-  fallback_chain: ["anthropic", "openai", "gemini", "deepseek", "ollama"],
+  fallback_chain: ["openrouter", "anthropic", "openai", "gemini", "deepseek", "ollama"],
   daily_budget_warn_usd: 5,
   daily_budget_cap_usd: 20,
 };
@@ -150,10 +150,18 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
   const [overviewOpen, setOverviewOpen] = React.useState(true);
   const [view, setView] = React.useState<"chat" | "settings">("chat");
-  const [providerId, setProviderId] = React.useState<ProviderId>("ollama");
-  const [model, setModel] = React.useState("llama3.2");
+  const [providerId, setProviderId] = React.useState<ProviderId>("openrouter");
+  const [model, setModel] = React.useState("");
   const [effort, setEffort] = React.useState<EffortLevel>("medium");
   const [useFallback, setUseFallback] = React.useState(true);
+
+  const connectedModels = React.useMemo(
+    () =>
+      models.filter(
+        (m) => m.connected === true || (m.connected === undefined && m.has_key && !m.is_local)
+      ),
+    [models]
+  );
 
   const [input, setInput] = React.useState("");
   const [attachments, setAttachments] = React.useState<AttachmentMeta[]>([]);
@@ -201,8 +209,22 @@ export function App() {
       setModels(m);
       setUsage(u);
       setProjects(projs);
-      setProviderId(s.default_provider);
-      setModel(s.default_model);
+      const connected = m.filter(
+        (item) =>
+          item.connected === true || (item.connected === undefined && item.has_key && !item.is_local)
+      );
+      const defaultMatch = connected.find(
+        (item) => item.provider_id === s.default_provider && item.model === s.default_model
+      );
+      if (defaultMatch) {
+        setProviderId(defaultMatch.provider_id);
+        setModel(defaultMatch.model);
+      } else if (connected.length > 0) {
+        setProviderId(connected[0].provider_id);
+        setModel(connected[0].model);
+      } else {
+        setModel("");
+      }
       setEffort(s.default_effort);
     } catch {
       setHealth(null);
@@ -223,6 +245,26 @@ export function App() {
     void loadAll();
     void refreshL4Counts();
   }, [loadAll, refreshL4Counts]);
+
+  // Keep selected provider/model locked to an actually connected model
+  React.useEffect(() => {
+    if (connectedModels.length === 0) {
+      if (model !== "") setModel("");
+      return;
+    }
+    const stillValid = connectedModels.some(
+      (item) => item.provider_id === providerId && item.model === model
+    );
+    if (!stillValid) {
+      const def = connectedModels.find(
+        (item) =>
+          item.provider_id === settings.default_provider && item.model === settings.default_model
+      );
+      const next = def ?? connectedModels[0];
+      setProviderId(next.provider_id);
+      setModel(next.model);
+    }
+  }, [connectedModels, providerId, model, settings.default_provider, settings.default_model]);
 
   React.useEffect(() => {
     void refreshConvs();
@@ -337,6 +379,13 @@ export function App() {
       return;
     }
     if (!text || streaming) return;
+    if (connectedModels.length === 0 || !model) {
+      setStreamErr({
+        code: "no_connected_model",
+        message: "No connected models available. Add an API key in Settings → Models & API Keys.",
+      });
+      return;
+    }
 
     let cid = activeConvId;
     if (!cid) {
@@ -1069,21 +1118,39 @@ export function App() {
 
                       <select
                         ref={modelSelectRef}
-                        value={`${providerId}::${model}`}
+                        disabled={connectedModels.length === 0}
+                        value={connectedModels.length > 0 ? `${providerId}::${model}` : ""}
                         onChange={(e) => {
                           const [pid, m] = e.target.value.split("::");
-                          setProviderId(pid as ProviderId);
-                          setModel(m);
+                          if (pid && m) {
+                            setProviderId(pid as ProviderId);
+                            setModel(m);
+                          }
                         }}
-                        className="rounded-lg px-2 py-1 text-[12px] outline-none"
+                        className="max-w-[260px] truncate rounded-lg px-2 py-1 text-[12px] outline-none disabled:opacity-60"
                         style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
                       >
-                        {models.map((m) => (
-                          <option key={`${m.provider_id}::${m.model}`} value={`${m.provider_id}::${m.model}`}>
-                            {m.provider_name} — {m.model} {m.has_key || m.is_local ? "" : "(no key)"}
-                          </option>
-                        ))}
+                        {connectedModels.length === 0 ? (
+                          <option value="">No connected models — open Settings</option>
+                        ) : (
+                          connectedModels.map((m) => (
+                            <option key={`${m.provider_id}::${m.model}`} value={`${m.provider_id}::${m.model}`}>
+                              {m.provider_name} — {m.model}
+                            </option>
+                          ))
+                        )}
                       </select>
+
+                      {connectedModels.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setView("settings")}
+                          className="rounded-md px-2 py-1 text-[11px] font-medium"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                        >
+                          Add API Key
+                        </button>
+                      )}
 
                       <select
                         value={effort}
@@ -1129,7 +1196,7 @@ export function App() {
                       )}
                       <button
                         type="button"
-                        disabled={!input.trim() || streaming}
+                        disabled={!input.trim() || streaming || connectedModels.length === 0}
                         onClick={() => void handleSend()}
                         className="inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-40"
                         style={{ backgroundColor: "var(--accent)" }}

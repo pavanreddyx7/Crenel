@@ -35,6 +35,7 @@ export interface ModelCatalogItem {
   provider_name: string;
   model: string;
   has_key: boolean;
+  connected?: boolean;
   is_local: boolean;
   input_per_1m: number;
   output_per_1m: number;
