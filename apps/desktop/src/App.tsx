@@ -351,7 +351,11 @@ export function App() {
         cid = created.id;
         setActiveConvId(cid);
         setConversations((prev) => [created, ...prev]);
-      } catch {
+      } catch (e) {
+        setStreamErr({
+          code: "create_conv_error",
+          message: `Could not create conversation: ${String(e)}`,
+        });
         return;
       }
     }

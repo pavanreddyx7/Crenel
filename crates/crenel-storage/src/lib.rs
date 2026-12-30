@@ -141,8 +141,60 @@ impl CrenelStorage {
         Ok(store)
     }
 
+    fn table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
+        let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+            return false;
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+            return false;
+        };
+        let found = rows.flatten().any(|name| name == col);
+        found
+    }
+
+    fn table_exists(conn: &Connection, table: &str) -> bool {
+        conn.query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+            params![table],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
+    fn upgrade_legacy_schema(conn: &Connection) -> rusqlite::Result<()> {
+        // Detect pre-v1 prototype tables (e.g. `conversations` missing `summary`/`provider_id`,
+        // `messages` using `conversation_id`, `projects` using `path`).
+        let legacy = (Self::table_exists(conn, "projects")
+            && !Self::table_has_column(conn, "projects", "root_path"))
+            || (Self::table_exists(conn, "conversations")
+                && (!Self::table_has_column(conn, "conversations", "summary")
+                    || !Self::table_has_column(conn, "conversations", "provider_id")))
+            || (Self::table_exists(conn, "messages")
+                && !Self::table_has_column(conn, "messages", "conv_id"))
+            || (Self::table_exists(conn, "artifacts")
+                && !Self::table_has_column(conn, "artifacts", "conv_id"));
+
+        if legacy {
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+            let suffix = now_ms();
+            for tbl in ["artifacts", "messages", "conversations", "projects"] {
+                if Self::table_exists(conn, tbl) {
+                    let _ = conn.execute_batch(&format!(
+                        "ALTER TABLE {tbl} RENAME TO {tbl}_legacy_{suffix};"
+                    ));
+                }
+            }
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        }
+        Ok(())
+    }
+
     fn migrate(&self) -> rusqlite::Result<()> {
         let conn = self.conn.lock().expect("db lock");
+        Self::upgrade_legacy_schema(&conn)?;
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
