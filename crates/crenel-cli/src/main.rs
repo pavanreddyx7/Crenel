@@ -8,7 +8,7 @@ use crenel_audit::AuditLog;
 use crenel_core::{CrenelPaths, APP_VERSION};
 use crenel_dlp::redact;
 use crenel_scope::{RiskTier, ScopePolicy};
-use crenel_sec::{parsers, router};
+use crenel_sec::{integrity, parsers, router};
 
 fn print_help() {
     println!(
@@ -19,7 +19,9 @@ fn print_help() {
          \tcrenel router <query> [--profile <id>] [--max-risk <tier>] [--limit <n>]\n\
          \tcrenel parse <auto|sarif|nuclei|semgrep|gitleaks|trivy|nmap|ffuf> <file>\n\
          \tcrenel redact                 (reads stdin, writes DLP-redacted stdout)\n\
-         \tcrenel audit verify           (verifies SHA-256 audit.log.jsonl chain)"
+         \tcrenel audit verify           (verifies SHA-256 audit.log.jsonl chain)\n\
+         \tcrenel verify-catalog         (verifies catalog/checksums.sha256 integrity)\n\
+         \tcrenel sign-catalog           (regenerates catalog/checksums.sha256)"
     );
 }
 
@@ -161,6 +163,27 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
+            }
+        }
+        "verify-catalog" => {
+            let report = integrity::verify_manifest(&resolve_catalog());
+            println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+            if report.valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        "sign-catalog" => {
+            match integrity::write_manifest(&resolve_catalog()) {
+                Ok(n) => {
+                    println!("wrote catalog/checksums.sha256 ({n} files)");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(1)
+                }
             }
         }
         other => {

@@ -52,11 +52,24 @@ export function SettingsPanel({
     stage2_seam: { ready: boolean; go_fabric_default: string; proxy_default: string; note: string };
     shortcuts: { keys: string; action: string }[];
   } | null>(null);
+  const [posture, setPosture] = React.useState<{
+    loopback_only: boolean;
+    csrf_required: boolean;
+    catalog_integrity_valid: boolean;
+    catalog_verified_files: number;
+    catalog_total_files: number;
+    audit_chain_valid: boolean;
+    isolation_runtimes?: { online?: boolean; preferred?: string; bwrap?: boolean; podman?: boolean; docker?: boolean };
+  } | null>(null);
 
   React.useEffect(() => {
     void fetch(`${DAEMON_URL}/api/diagnostics`, { cache: "no-store" })
       .then((r) => r.json())
       .then(setDiag)
+      .catch(() => {});
+    void fetch(`${DAEMON_URL}/api/s3/posture`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then(setPosture)
       .catch(() => {});
   }, []);
 
@@ -488,6 +501,24 @@ export function SettingsPanel({
             <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
               Stage 2 Ready: {diag.stage2_seam.note}
             </p>
+            {posture && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.loopback_only ? "var(--status-ok)" : "var(--status-err)" }}>
+                  {posture.loopback_only ? "✓" : "!"} loopback_only
+                </span>
+                <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.catalog_integrity_valid ? "var(--status-ok)" : "var(--status-warn)" }}>
+                  {posture.catalog_integrity_valid ? "✓" : "!"} catalog_sha256 ({posture.catalog_verified_files}/{posture.catalog_total_files})
+                </span>
+                <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.csrf_required ? "var(--status-ok)" : "var(--text-muted)" }}>
+                  {posture.csrf_required ? "✓ csrf_strict" : "○ csrf_optional (CRENEL_REQUIRE_CSRF=1)"}
+                </span>
+                {posture.isolation_runtimes?.preferred && (
+                  <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--accent-soft)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}>
+                    isolation: {posture.isolation_runtimes.preferred}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="pt-2">
               <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold">
                 <Keyboard className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />

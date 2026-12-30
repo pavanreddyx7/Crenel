@@ -6,6 +6,7 @@ use crenel_scope::RiskTier;
 use crenel_storage::{FindingRecord, GraphEdge};
 use serde::{Deserialize, Serialize};
 
+pub mod integrity;
 pub mod parsers;
 pub mod router;
 

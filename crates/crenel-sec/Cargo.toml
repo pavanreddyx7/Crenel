@@ -9,5 +9,7 @@ description = "Stage 2 domain auto-selection profiles, security subagent presets
 chrono.workspace = true
 crenel-scope = { path = "../crenel-scope" }
 crenel-storage = { path = "../crenel-storage" }
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true

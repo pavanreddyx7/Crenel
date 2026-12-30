@@ -44,6 +44,7 @@ mod l5;
 mod s2;
 mod s2_hub;
 mod s3_agent;
+mod s3_hardening;
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -337,6 +338,11 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .merge(s2::routes())
         .merge(s2_hub::routes())
         .merge(s3_agent::routes())
+        .merge(s3_hardening::routes())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            s3_hardening::csrf_middleware,
+        ))
         .layer(cors)
         .with_state(state)
 }

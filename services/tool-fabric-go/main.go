@@ -155,6 +155,10 @@ func (s *FabricServer) routes() http.Handler {
 		writeJSON(w, http.StatusOK, msg)
 	})
 
+	mux.HandleFunc("GET /api/runtimes", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, detectRuntimes())
+	})
+
 	mux.HandleFunc("GET /api/tools", func(w http.ResponseWriter, r *http.Request) {
 		refresh := r.URL.Query().Get("refresh") == "true"
 		var tools []ToolSpec
