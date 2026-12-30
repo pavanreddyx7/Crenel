@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Search,
 } from "lucide-react";
+import { launchProxiedBrowser } from "../lib/s2Api";
 import {
   decideApproval,
   fetchApprovals,
@@ -429,11 +430,21 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
   const [urlInput, setUrlInput] = React.useState("http://127.0.0.1:1420");
   const [activeUrl, setActiveUrl] = React.useState("http://127.0.0.1:1420");
   const [allowJs, setAllowJs] = React.useState(true);
+  const [proxyMsg, setProxyMsg] = React.useState<string | null>(null);
 
   const navigate = () => {
     const raw = urlInput.trim();
     if (!raw) return;
     setActiveUrl(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+  };
+
+  const openProxied = async () => {
+    try {
+      const res = await launchProxiedBrowser(activeUrl);
+      setProxyMsg(`Launched ${res.binary} via proxy ${res.proxy_addr}`);
+    } catch (e) {
+      setProxyMsg(String(e));
+    }
   };
 
   return (
@@ -456,6 +467,15 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={allowJs} onChange={(e) => setAllowJs(e.target.checked)} />
           JS
         </label>
+        <button
+          type="button"
+          onClick={() => void openProxied()}
+          title="Launch Chromium routed through local MITM proxy (127.0.0.1:8080)"
+          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+          style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
+        >
+          Proxy
+        </button>
         <a href={activeUrl} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)" }}>
           <ExternalLink className="h-3.5 w-3.5" />
         </a>
@@ -463,6 +483,11 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           <X className="h-4 w-4" />
         </button>
       </div>
+      {proxyMsg && (
+        <div className="border-b px-3 py-1 font-mono text-[10px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)", backgroundColor: "var(--bg-surface)" }}>
+          {proxyMsg}
+        </div>
+      )}
       <div className="flex-1 bg-white">
         <iframe
           title="Crenel Browser"

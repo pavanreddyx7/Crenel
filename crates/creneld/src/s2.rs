@@ -32,6 +32,7 @@ pub fn routes() -> Router<Arc<DaemonState>> {
         .route("/api/s2/jobs", get(handle_list_jobs).post(handle_start_job))
         .route("/api/s2/jobs/{id}", get(handle_get_job))
         .route("/api/s2/jobs/{id}/cancel", post(handle_cancel_job))
+        .route("/api/s2/browser/launch", post(handle_launch_proxied_browser))
 }
 
 fn fabric_err<E: std::fmt::Display>(e: E) -> (StatusCode, Json<serde_json::Value>) {
@@ -502,4 +503,92 @@ async fn handle_cancel_job(
         None,
     )
     .await
+}
+
+#[derive(Debug, Deserialize)]
+struct BrowserLaunchReq {
+    url: String,
+    #[serde(default = "default_proxy_addr")]
+    proxy_addr: String,
+}
+
+fn default_proxy_addr() -> String {
+    std::env::var("CRENEL_PROXY_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into())
+}
+
+fn find_chromium_bin() -> Option<&'static str> {
+    for bin in ["chromium", "google-chrome", "chromium-browser"] {
+        if std::process::Command::new("which")
+            .arg(bin)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return Some(bin);
+        }
+    }
+    None
+}
+
+async fn handle_launch_proxied_browser(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<BrowserLaunchReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let target = req.url.trim();
+    if !target.starts_with("http://") && !target.starts_with("https://") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "URL must start with http:// or https://" })),
+        ));
+    }
+    let scope = state.scope.lock().expect("scope lock").clone();
+    let dec = scope.check_target(target, Some(RiskTier::Passive));
+    if !dec.allowed {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": format!("scope gate blocked browser launch: {}", dec.reason) })),
+        ));
+    }
+    let Some(bin) = find_chromium_bin() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "chromium / google-chrome not found on PATH" })),
+        ));
+    };
+    let profile_dir = state.paths.runtime_dir.join("chromium-lab");
+    let _ = std::fs::create_dir_all(&profile_dir);
+
+    let proxy_flag = format!("--proxy-server=http://{}", req.proxy_addr.trim());
+    let data_flag = format!("--user-data-dir={}", profile_dir.display());
+    std::process::Command::new(bin)
+        .args([
+            proxy_flag.as_str(),
+            data_flag.as_str(),
+            "--no-first-run",
+            "--no-default-browser-check",
+            target,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("failed to launch {bin}: {e}") })),
+            )
+        })?;
+
+    let _ = state.audit.append(
+        "user",
+        "proxied_browser_launched",
+        &serde_json::json!({ "url": target, "proxy": req.proxy_addr, "bin": bin }),
+    );
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "binary": bin,
+        "url": target,
+        "proxy_addr": req.proxy_addr,
+        "profile_dir": profile_dir.display().to_string()
+    })))
 }

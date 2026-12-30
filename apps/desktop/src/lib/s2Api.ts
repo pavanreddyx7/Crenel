@@ -438,3 +438,12 @@ export const searchToolRouter = (payload: {
     body: JSON.stringify(payload),
   });
 
+export const launchProxiedBrowser = (url: string, proxy_addr?: string) =>
+  req<{ ok: boolean; binary: string; url: string; proxy_addr: string }>(
+    "/api/s2/browser/launch",
+    {
+      method: "POST",
+      body: JSON.stringify({ url, proxy_addr }),
+    }
+  );
+

@@ -224,4 +224,54 @@ mod tests {
         assert!(res.tools.iter().all(|t| t.manifest.id != "sqlmap"));
         assert!(res.tools.iter().all(|t| t.manifest.risk_tier == "passive"));
     }
+
+    #[test]
+    fn validates_full_catalog_manifests_and_routing_precision() {
+        let catalog_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("catalog");
+        let cat = load_catalog(&catalog_dir);
+        assert!(
+            cat.len() >= 100,
+            "expected >= 100 catalog manifests, got {}",
+            cat.len()
+        );
+
+        let mut seen = std::collections::HashSet::new();
+        for t in &cat {
+            assert!(!t.id.trim().is_empty(), "empty tool id");
+            assert!(seen.insert(t.id.clone()), "duplicate tool id: {}", t.id);
+            assert!(!t.name.trim().is_empty(), "empty name for {}", t.id);
+            assert!(!t.binary.trim().is_empty(), "empty binary for {}", t.id);
+            assert!(!t.category.trim().is_empty(), "empty category for {}", t.id);
+            assert!(
+                matches!(
+                    t.risk_tier.as_str(),
+                    "passive" | "active_safe" | "intrusive" | "exploit_verify"
+                ),
+                "invalid risk_tier '{}' for {}",
+                t.risk_tier,
+                t.id
+            );
+            assert!(
+                !t.description.trim().is_empty(),
+                "empty description for {}",
+                t.id
+            );
+        }
+
+        // Precision spot-checks across 100+ tools
+        let k8s = route_tools(&cat, "kubernetes terraform iac", Some("cloud_k8s"), Some("passive"), 8);
+        assert!(k8s.tools.iter().take(5).any(|t| t.manifest.id == "tfsec" || t.manifest.id == "kubescape" || t.manifest.id == "checkov"));
+
+        let mob = route_tools(&cat, "android apk mobile", None, Some("passive"), 6);
+        assert!(mob.tools.iter().take(3).any(|t| t.manifest.id == "jadx" || t.manifest.id == "apktool"));
+
+        let llm = route_tools(&cat, "llm prompt-injection jailbreak", None, Some("active_safe"), 5);
+        assert!(llm.tools.iter().take(3).any(|t| t.manifest.id == "garak" || t.manifest.id == "promptfoo"));
+
+        let blue = route_tools(&cat, "sigma yara dfir detection", Some("blue_team"), Some("passive"), 6);
+        assert!(blue.tools.iter().take(3).any(|t| t.manifest.id == "yara" || t.manifest.id == "sigma-cli"));
+    }
 }
