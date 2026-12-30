@@ -77,6 +77,8 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { MarkdownView } from "./components/MarkdownView";
 import { ArtifactDrawer } from "./components/ArtifactDrawer";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
+import { TerminalPanel } from "./components/TerminalPanel";
+import { BrowserPanel, FilesPanel, ReviewPanel } from "./components/OverviewPanels";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
@@ -120,6 +122,8 @@ export function App() {
   const [messages, setMessages] = React.useState<MessageRecord[]>([]);
   const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
   const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
+  const [activePanel, setActivePanel] = React.useState<"review" | "files" | "terminal" | "browser" | null>(null);
+  const [workspaceRoot, setWorkspaceRoot] = React.useState("/home/x7/Desktop/project/Crenel-latest");
   const [transcriptOpen, setTranscriptOpen] = React.useState(false);
 
   const [searchQ, setSearchQ] = React.useState("");
@@ -251,6 +255,12 @@ export function App() {
         e.preventDefault();
         setView("chat");
         modelSelectRef.current?.focus();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        setOverviewOpen(true);
+        setActiveArtId(null);
+        setTranscriptOpen(false);
+        setActivePanel((p) => (p === "terminal" ? null : "terminal"));
       } else if (e.key === "Escape") {
         setPaletteOpen(false);
         setSlashOpen(false);
@@ -1118,6 +1128,25 @@ export function App() {
         />
       )}
 
+      {/* Level 3 Overview Panel Drawers */}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "files" && (
+        <FilesPanel root={workspaceRoot} onChangeRoot={setWorkspaceRoot} onClose={() => setActivePanel(null)} />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "review" && (
+        <ReviewPanel root={workspaceRoot} onClose={() => setActivePanel(null)} />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "terminal" && (
+        <TerminalPanel
+          cwd={workspaceRoot}
+          bwrapAvailable={Boolean(health?.bwrap_available)}
+          onClose={() => setActivePanel(null)}
+          onApprovalCreated={() => setActivePanel("review")}
+        />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "browser" && (
+        <BrowserPanel onClose={() => setActivePanel(null)} />
+      )}
+
       {/* Right Overview Bar */}
       {overviewOpen && (
         <aside
@@ -1131,19 +1160,35 @@ export function App() {
             <MoreVertical className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
           </div>
           <div className="flex-1 space-y-0.5 overflow-y-auto p-2 text-[13px]">
-            {[
-              [FileDiff, "Review"],
-              [FolderOpen, "Files"],
-              [Terminal, "Terminal"],
-              [Globe, "Browser"],
-              [Puzzle, "Plugins"],
-            ].map(([Icon, label]) => {
-              const Cmp = Icon as typeof FileDiff;
+            {(
+              [
+                [FileDiff, "Review", "review"],
+                [FolderOpen, "Files", "files"],
+                [Terminal, "Terminal", "terminal"],
+                [Globe, "Browser", "browser"],
+                [Puzzle, "Plugins", null],
+              ] as const
+            ).map(([Icon, label, pid]) => {
+              const isAct = pid !== null && activePanel === pid && !activeArtifact && !transcriptOpen;
               return (
-                <div key={String(label)} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2" style={{ color: "var(--text-secondary)" }}>
-                  <Cmp className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
-                  <span className="flex-1">{String(label)}</span>
-                </div>
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => {
+                    if (!pid) return;
+                    setTranscriptOpen(false);
+                    setActiveArtId(null);
+                    setActivePanel((cur) => (cur === pid ? null : pid));
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors"
+                  style={{
+                    backgroundColor: isAct ? "var(--accent-soft)" : "transparent",
+                    color: isAct ? "var(--text-primary)" : "var(--text-secondary)",
+                  }}
+                >
+                  <Icon className="h-4 w-4" style={{ color: isAct ? "var(--accent)" : "var(--text-muted)" }} />
+                  <span className="flex-1">{label}</span>
+                </button>
               );
             })}
             <div className="my-2 border-t" style={{ borderColor: "var(--border-subtle)" }} />

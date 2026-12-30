@@ -1,0 +1,11 @@
+[package]
+name = "crenel-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Non-LLM Deny > Ask > Allow permission engine and Linux bubblewrap sandbox"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
