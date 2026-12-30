@@ -39,6 +39,7 @@ use tracing::{info, warn};
 
 mod l3;
 mod l4;
+mod l5;
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -326,6 +327,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/chat/stop/{session_id}", post(handle_stop_stream))
         .merge(l3::routes())
         .merge(l4::routes())
+        .merge(l5::routes())
         .layer(cors)
         .with_state(state)
 }

@@ -261,7 +261,7 @@ export function App() {
         const next: AppSettings = { ...settings, theme: settings.theme === "dark" ? "light" : "dark" };
         setSettings(next);
         void putSettings(next);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || (e.shiftKey && e.key.toLowerCase() === "p"))) {
         e.preventDefault();
         setPaletteQ("");
         setPaletteOpen((v) => !v);
@@ -819,7 +819,15 @@ export function App() {
                   </div>
                 </div>
               ) : (
-                <div className="mx-auto max-w-3xl space-y-5">
+                <div
+                  className={`mx-auto space-y-5 ${
+                    settings.conversation_width === "compact"
+                      ? "max-w-xl"
+                      : settings.conversation_width === "wide"
+                        ? "max-w-5xl"
+                        : "max-w-3xl"
+                  }`}
+                >
                   {messages.map((m) =>
                     m.role === "system" ? (
                       <div
@@ -1197,7 +1205,13 @@ export function App() {
                 [Globe, "Browser", "browser"],
                 [Puzzle, "Plugins", "plugins"],
               ] as const
-            ).map(([Icon, label, pid]) => {
+            )
+              .filter(([, , pid]) =>
+                settings.interface_layout === "knowledge"
+                  ? pid !== "review" && pid !== "terminal"
+                  : true
+              )
+              .map(([Icon, label, pid]) => {
               const isAct = activePanel === pid && !activeArtifact && !transcriptOpen;
               return (
                 <button
@@ -1305,12 +1319,36 @@ export function App() {
               </button>
             </div>
             <div className="max-h-72 overflow-y-auto p-1.5">
-              {filteredPalette.length === 0 ? (
-                <div className="py-6 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                  No matching conversations
-                </div>
-              ) : (
-                filteredPalette.map((c) => (
+              {(
+                [
+                  ["New Conversation", () => { setActiveConvId(null); setView("chat"); }],
+                  ["Open Settings & Diagnostics", () => setView("settings")],
+                  ["Toggle Dark / Light Theme", () => void updateSettings({ ...settings, theme: settings.theme === "dark" ? "light" : "dark" })],
+                  ["Toggle Layout (Engineering / Knowledge Work)", () => void updateSettings({ ...settings, interface_layout: settings.interface_layout === "engineering" ? "knowledge" : "engineering" })],
+                  ["Open Files", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("files"); }],
+                  ["Open Review & Audit", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("review"); }],
+                  ["Open Terminal (PTY)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("terminal"); }],
+                  ["Open Plugins & MCP", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("plugins"); }],
+                  ["Open Scheduled Tasks", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("automations"); }],
+                ] as const
+              )
+                .filter(([label]) => label.toLowerCase().includes(paletteQ.toLowerCase()))
+                .map(([label, action]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      action();
+                      setPaletteOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[12.5px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono text-[10px]" style={{ color: "var(--accent)" }}>Action</span>
+                  </button>
+                ))}
+              {filteredPalette.map((c) => (
                   <button
                     key={c.id}
                     type="button"
@@ -1327,8 +1365,7 @@ export function App() {
                       {c.provider_id}
                     </span>
                   </button>
-                ))
-              )}
+              ))}
             </div>
           </div>
         </div>

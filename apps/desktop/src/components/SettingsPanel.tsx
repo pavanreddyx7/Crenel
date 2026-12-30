@@ -10,6 +10,8 @@ import {
   BarChart3,
   Download,
   Palette,
+  Activity,
+  Keyboard,
 } from "lucide-react";
 import {
   DAEMON_URL,
@@ -44,6 +46,19 @@ export function SettingsPanel({
   const [urlDraft, setUrlDraft] = React.useState("");
   const [testingId, setTestingId] = React.useState<ProviderId | null>(null);
   const [testMsg, setTestMsg] = React.useState<Record<string, { ok: boolean; text: string }>>({});
+  const [diag, setDiag] = React.useState<{
+    checks: Record<string, boolean>;
+    audit_entries: number;
+    stage2_seam: { ready: boolean; go_fabric_default: string; proxy_default: string; note: string };
+    shortcuts: { keys: string; action: string }[];
+  } | null>(null);
+
+  React.useEffect(() => {
+    void fetch(`${DAEMON_URL}/api/diagnostics`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then(setDiag)
+      .catch(() => {});
+  }, []);
 
   const startEdit = (p: ProviderConfig) => {
     setEditingId(p.id);
@@ -347,6 +362,53 @@ export function SettingsPanel({
                 ))}
               </div>
             </div>
+            <div>
+              <label className="mb-1 block text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Interface Layout
+              </label>
+              <div className="flex gap-2">
+                {(
+                  [
+                    ["engineering", "Engineering"],
+                    ["knowledge", "Knowledge Work"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, interface_layout: val })}
+                    className="flex-1 rounded-lg px-2.5 py-2 text-[12px] font-medium"
+                    style={{
+                      backgroundColor: settings.interface_layout === val ? "var(--accent-soft)" : "var(--bg-elevated)",
+                      border: `1px solid ${settings.interface_layout === val ? "var(--accent)" : "var(--border-subtle)"}`,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Conversation Width
+              </label>
+              <div className="flex gap-2">
+                {(["compact", "default", "wide"] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, conversation_width: w })}
+                    className="flex-1 rounded-lg px-2 py-2 text-[12px] font-medium capitalize"
+                    style={{
+                      backgroundColor: settings.conversation_width === w ? "var(--accent-soft)" : "var(--bg-elevated)",
+                      border: `1px solid ${settings.conversation_width === w ? "var(--accent)" : "var(--border-subtle)"}`,
+                    }}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -397,6 +459,51 @@ export function SettingsPanel({
             ))}
           </div>
         </section>
+
+        {/* Diagnostics & Stage 2 Seam */}
+        {diag && (
+          <section
+            className="space-y-3 rounded-xl p-5"
+            style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}
+          >
+            <div className="flex items-center gap-2 text-[14px] font-semibold">
+              <Activity className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <span>System Diagnostics & Stage 2 Seam</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(diag.checks).map(([k, ok]) => (
+                <span
+                  key={k}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    border: "1px solid var(--border-subtle)",
+                    color: ok ? "var(--status-ok)" : "var(--text-muted)",
+                  }}
+                >
+                  {ok ? "✓" : "○"} {k}
+                </span>
+              ))}
+            </div>
+            <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+              Stage 2 Ready: {diag.stage2_seam.note}
+            </p>
+            <div className="pt-2">
+              <div className="mb-2 flex items-center gap-1.5 text-[12px] font-semibold">
+                <Keyboard className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                Keyboard Shortcuts
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 text-[11.5px] sm:grid-cols-2">
+                {diag.shortcuts.map((s) => (
+                  <div key={s.keys} className="flex items-center justify-between rounded px-2.5 py-1" style={{ backgroundColor: "var(--bg-elevated)" }}>
+                    <span style={{ color: "var(--text-secondary)" }}>{s.action}</span>
+                    <kbd className="font-mono text-[10.5px]" style={{ color: "var(--accent)" }}>{s.keys}</kbd>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

@@ -1,0 +1,20 @@
+[package]
+name = "crenel-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Crenel Core v1.0 Tauri v2 desktop shell"
+license = "Apache-2.0"
+
+[workspace]
+
+[lib]
+name = "crenel_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
