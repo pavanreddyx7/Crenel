@@ -9,7 +9,7 @@ pub struct ModelPrice {
 
 pub fn lookup_price(provider_id: &str, model: &str) -> ModelPrice {
     let m = model.to_ascii_lowercase();
-    if provider_id == "ollama" {
+    if provider_id == "ollama" || m.ends_with(":free") || m == "openrouter/free" {
         return ModelPrice {
             input_per_1m: 0.0,
             output_per_1m: 0.0,
@@ -56,7 +56,7 @@ pub fn suggested_models(provider_id: &str) -> Vec<&'static str> {
         "anthropic" => vec!["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
         "gemini" => vec!["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
         "deepseek" => vec!["deepseek-chat", "deepseek-reasoner"],
-        "openrouter" => vec!["anthropic/claude-sonnet-4", "openai/gpt-4.1", "deepseek/deepseek-r1"],
+        "openrouter" => vec!["openrouter/free", "anthropic/claude-sonnet-4", "openai/gpt-4.1", "deepseek/deepseek-r1"],
         "ollama" => vec!["llama3.2", "qwen2.5-coder", "deepseek-r1"],
         _ => vec!["local-model"],
     }

@@ -376,7 +376,11 @@ async fn stream_openai_compat(
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
                         if let Some(choice) = v.get("choices").and_then(|c| c.get(0)) {
                             if let Some(delta) = choice.get("delta") {
-                                if let Some(rc) = delta.get("reasoning_content").and_then(|x| x.as_str()) {
+                                if let Some(rc) = delta
+                                    .get("reasoning_content")
+                                    .or_else(|| delta.get("reasoning"))
+                                    .and_then(|x| x.as_str())
+                                {
                                     if !rc.is_empty() {
                                         let _ = tx.send(UnifiedStreamEvent::ThoughtDelta { delta: rc.into() }).await;
                                     }

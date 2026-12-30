@@ -13,6 +13,7 @@ import {
   ArrowLeftRight,
   Shield,
   GitBranch,
+  Bot,
   Puzzle,
   FileText,
   MoreVertical,
@@ -86,6 +87,7 @@ import { AutomationsPanel, PluginsDrawer, SubagentsPanel, TasksPanel } from "./c
 import { ProxyPanel } from "./components/ProxyPanel";
 import { SecurityToolsPanel } from "./components/SecurityToolsPanel";
 import { SecurityHubPanel } from "./components/SecurityHubPanel";
+import { AgentModePanel } from "./components/AgentModePanel";
 import { listSubagents, listTasks } from "./lib/l4Api";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -131,7 +133,7 @@ export function App() {
   const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
   const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
   const [activePanel, setActivePanel] = React.useState<
-    "review" | "files" | "terminal" | "browser" | "proxy" | "security" | "hub" | "plugins" | "subagents" | "tasks" | "automations" | null
+    "review" | "files" | "terminal" | "browser" | "proxy" | "security" | "hub" | "agent" | "plugins" | "subagents" | "tasks" | "automations" | null
   >(null);
   const [subagentCount, setSubagentCount] = React.useState(0);
   const [taskCount, setTaskCount] = React.useState(0);
@@ -1213,6 +1215,15 @@ export function App() {
           }}
         />
       )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "agent" && (
+        <AgentModePanel
+          providerId={providerId}
+          model={model}
+          workspaceRoot={workspaceRoot}
+          onClose={() => setActivePanel(null)}
+          onOpenReview={() => setActivePanel("review")}
+        />
+      )}
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "plugins" && (
         <PluginsDrawer root={workspaceRoot} onClose={() => setActivePanel(null)} />
       )}
@@ -1248,6 +1259,7 @@ export function App() {
                 [ArrowLeftRight, "Proxy & Repeater", "proxy"],
                 [Shield, "Scope & Tools", "security"],
                 [GitBranch, "Findings & Graph", "hub"],
+                [Bot, "Agent Loop", "agent"],
                 [Puzzle, "Plugins", "plugins"],
               ] as const
             )
@@ -1376,6 +1388,7 @@ export function App() {
                   ["Open Proxy & Repeater (Burp-lite)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("proxy"); }],
                   ["Open Scope & Security Tools", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("security"); }],
                   ["Open Findings, Graph & Profiles", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("hub"); }],
+                  ["Open Agent Loop (Autonomous Tools)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("agent"); }],
                   ["Open Plugins & MCP", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("plugins"); }],
                   ["Open Scheduled Tasks", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("automations"); }],
                 ] as const
