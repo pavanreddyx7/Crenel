@@ -82,6 +82,18 @@ pub fn builtin_agent_tools() -> Vec<AgentToolDef> {
             risk_tier: "passive",
             args_schema: r#"{"label":"...","kind":"poc","content":"..."}"#,
         },
+        AgentToolDef {
+            name: "browser_tabs",
+            description: "List live tabs in the proxied Chromium CDP browser session",
+            risk_tier: "passive",
+            args_schema: r#"{}"#,
+        },
+        AgentToolDef {
+            name: "browser_navigate",
+            description: "Open an in-scope URL inside the proxied Chromium CDP browser",
+            risk_tier: "active_safe",
+            args_schema: r#"{"url":"http://127.0.0.1:8080"}"#,
+        },
     ]
 }
 
@@ -383,6 +395,48 @@ pub async fn execute_tool(
                     output: e.to_string(),
                     dlp_redactions: 0,
                 },
+            }
+        }
+        "browser_tabs" => match crate::s3_browser::fetch_cdp_tabs(state).await {
+            Ok(tabs) => ToolExecResult {
+                tool: call.tool.clone(),
+                status: "ok".into(),
+                output: serde_json::to_string_pretty(&tabs).unwrap_or_default(),
+                dlp_redactions: 0,
+            },
+            Err(e) => ToolExecResult {
+                tool: call.tool.clone(),
+                status: "error".into(),
+                output: format!("CDP offline (start proxied Chromium from Browser panel): {e}"),
+                dlp_redactions: 0,
+            },
+        },
+        "browser_navigate" => {
+            let target = call.args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let scope = state.scope.lock().expect("scope lock").clone();
+            let dec = scope.check_target(target, Some(RiskTier::ActiveSafe));
+            if !dec.allowed {
+                ToolExecResult {
+                    tool: call.tool.clone(),
+                    status: "denied".into(),
+                    output: format!("SCOPE DENIED: {}", dec.reason),
+                    dlp_redactions: 0,
+                }
+            } else {
+                match crate::s3_browser::navigate_cdp_tab(state, target).await {
+                    Ok(tab) => ToolExecResult {
+                        tool: call.tool.clone(),
+                        status: "ok".into(),
+                        output: serde_json::to_string_pretty(&tab).unwrap_or_default(),
+                        dlp_redactions: 0,
+                    },
+                    Err(e) => ToolExecResult {
+                        tool: call.tool.clone(),
+                        status: "error".into(),
+                        output: format!("CDP navigate failed: {e}"),
+                        dlp_redactions: 0,
+                    },
+                }
             }
         }
         other => ToolExecResult {

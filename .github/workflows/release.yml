@@ -1,0 +1,47 @@
+name: Crenel Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-linux-deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Tauri & sandbox build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Verify catalog integrity
+        run: |
+          cargo build --release -p crenel-cli -p creneld
+          ./target/release/crenel verify-catalog
+      - name: Build Go tool fabric
+        working-directory: services/tool-fabric-go
+        run: go build -o crenel-fabric-go .
+      - name: Build Tauri v2 .deb package
+        working-directory: apps/desktop
+        run: npx tauri build --bundles deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crenel-linux-amd64
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+            target/release/creneld
+            target/release/crenel
+            services/tool-fabric-go/crenel-fabric-go

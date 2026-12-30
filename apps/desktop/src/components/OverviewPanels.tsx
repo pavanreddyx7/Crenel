@@ -431,6 +431,29 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
   const [activeUrl, setActiveUrl] = React.useState("http://127.0.0.1:1420");
   const [allowJs, setAllowJs] = React.useState(true);
   const [proxyMsg, setProxyMsg] = React.useState<string | null>(null);
+  const [cdpOnline, setCdpOnline] = React.useState(false);
+  const [tabs, setTabs] = React.useState<{ id?: string; title?: string; url?: string }[]>([]);
+
+  const refreshCdp = React.useCallback(async () => {
+    try {
+      const r = await fetch("http://127.0.0.1:47821/api/s3/browser/status");
+      const st = await r.json();
+      setCdpOnline(Boolean(st.cdp_online));
+      if (st.cdp_online) {
+        const tr = await fetch("http://127.0.0.1:47821/api/s3/browser/tabs");
+        const td = await tr.json();
+        setTabs(Array.isArray(td.tabs) ? td.tabs : []);
+      } else {
+        setTabs([]);
+      }
+    } catch {
+      setCdpOnline(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshCdp();
+  }, [refreshCdp]);
 
   const navigate = () => {
     const raw = urlInput.trim();
@@ -447,12 +470,28 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const openCdp = async () => {
+    try {
+      const r = await fetch("http://127.0.0.1:47821/api/s3/browser/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: activeUrl }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setProxyMsg(`CDP+Proxy launched (${d.binary} -> :9222, proxy ${d.proxy_addr})`);
+      window.setTimeout(() => void refreshCdp(), 1200);
+    } catch (e) {
+      setProxyMsg(String(e));
+    }
+  };
+
   return (
     <section
       className="flex h-full w-[480px] max-w-[50vw] shrink-0 flex-col border-l"
       style={{ backgroundColor: "var(--bg-base)", borderColor: "var(--border-subtle)" }}
     >
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b px-3" style={{ borderColor: "var(--border-subtle)" }}>
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-3" style={{ borderColor: "var(--border-subtle)" }}>
         <Globe className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
         <input
           value={urlInput}
@@ -469,12 +508,24 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
         </label>
         <button
           type="button"
+          onClick={() => void openCdp()}
+          title="Launch Chromium with CDP (:9222) + local MITM proxy (:8080)"
+          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+          style={{ backgroundColor: cdpOnline ? "var(--accent)" : "var(--accent-soft)", color: cdpOnline ? "#fff" : "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
+        >
+          {cdpOnline ? `CDP (${tabs.length})` : "CDP+Proxy"}
+        </button>
+        <button
+          type="button"
           onClick={() => void openProxied()}
           title="Launch Chromium routed through local MITM proxy (127.0.0.1:8080)"
           className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
-          style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
+          style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)", border: "1px solid var(--border-subtle)" }}
         >
           Proxy
+        </button>
+        <button type="button" onClick={() => void refreshCdp()} style={{ color: "var(--text-muted)" }} title="Refresh CDP tabs">
+          <RefreshCw className="h-3 w-3" />
         </button>
         <a href={activeUrl} target="_blank" rel="noreferrer" style={{ color: "var(--text-secondary)" }}>
           <ExternalLink className="h-3.5 w-3.5" />
@@ -483,6 +534,26 @@ export function BrowserPanel({ onClose }: { onClose: () => void }) {
           <X className="h-4 w-4" />
         </button>
       </div>
+      {tabs.length > 0 && (
+        <div className="flex gap-1 overflow-x-auto border-b px-2 py-1" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}>
+          {tabs.slice(0, 6).map((t, i) => (
+            <button
+              key={t.id ?? i}
+              type="button"
+              onClick={() => {
+                if (t.url) {
+                  setUrlInput(t.url);
+                  setActiveUrl(t.url);
+                }
+              }}
+              className="max-w-[140px] shrink-0 truncate rounded px-1.5 py-0.5 font-mono text-[9.5px]"
+              style={{ backgroundColor: "var(--bg-elevated)", color: "var(--text-secondary)", border: "1px solid var(--border-subtle)" }}
+            >
+              {t.title || t.url || "Tab"}
+            </button>
+          ))}
+        </div>
+      )}
       {proxyMsg && (
         <div className="border-b px-3 py-1 font-mono text-[10px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)", backgroundColor: "var(--bg-surface)" }}>
           {proxyMsg}
