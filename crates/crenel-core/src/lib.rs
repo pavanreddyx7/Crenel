@@ -193,6 +193,7 @@ impl Default for AppSettings {
                 ProviderId::Openai,
                 ProviderId::Gemini,
                 ProviderId::Deepseek,
+                ProviderId::Openrouter,
                 ProviderId::Ollama,
             ],
             daily_budget_warn_usd: 5.0,
