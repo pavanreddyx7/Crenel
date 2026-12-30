@@ -13,6 +13,8 @@ crenel-llm = { path = "../crenel-llm" }
 crenel-storage = { path = "../crenel-storage" }
 crenel-policy = { path = "../crenel-policy" }
 crenel-audit = { path = "../crenel-audit" }
+crenel-custom = { path = "../crenel-custom" }
+crenel-scheduler = { path = "../crenel-scheduler" }
 axum.workspace = true
 futures-util.workspace = true
 ignore.workspace = true

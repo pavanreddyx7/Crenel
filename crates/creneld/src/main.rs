@@ -27,6 +27,7 @@ use crenel_storage::{
 };
 use crenel_audit::AuditLog;
 use crenel_policy::{default_rules, PermissionRule};
+use crenel_scheduler::SchedulerStore;
 use crenel_vault::{mask_secret, SecretVault};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use tower_http::cors::{Any, CorsLayer};
 use tracing::{info, warn};
 
 mod l3;
+mod l4;
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -44,8 +46,11 @@ pub struct DaemonState {
     pub vault: Arc<SecretVault>,
     pub storage: Arc<CrenelStorage>,
     pub audit: Arc<AuditLog>,
+    pub scheduler: Arc<SchedulerStore>,
     pub policy_rules: Arc<Mutex<Vec<PermissionRule>>>,
     pub approvals: Arc<Mutex<Vec<l3::PendingApproval>>>,
+    pub subagents: Arc<Mutex<Vec<l4::SubagentRecord>>>,
+    pub tasks: Arc<Mutex<Vec<l4::BackgroundTask>>>,
     pub http: reqwest::Client,
     pub csrf_token: String,
     pub settings: Arc<Mutex<AppSettings>>,
@@ -320,6 +325,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/chat/stream", post(handle_chat_stream))
         .route("/api/chat/stop/{session_id}", post(handle_stop_stream))
         .merge(l3::routes())
+        .merge(l4::routes())
         .layer(cors)
         .with_state(state)
 }
@@ -1063,6 +1069,7 @@ async fn main() -> anyhow::Result<()> {
     let vault = Arc::new(SecretVault::open(&paths.config_dir)?);
     let storage = Arc::new(CrenelStorage::open(&paths.data_dir)?);
     let audit = Arc::new(AuditLog::open(&paths.data_dir));
+    let scheduler = Arc::new(SchedulerStore::open(&paths.config_dir));
     let settings = Arc::new(Mutex::new(load_or_default_settings(&paths)));
     let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
     let csrf_token = gen_token();
@@ -1086,8 +1093,11 @@ async fn main() -> anyhow::Result<()> {
         vault,
         storage,
         audit,
+        scheduler,
         policy_rules: Arc::new(Mutex::new(default_rules())),
         approvals: Arc::new(Mutex::new(Vec::new())),
+        subagents: Arc::new(Mutex::new(Vec::new())),
+        tasks: Arc::new(Mutex::new(Vec::new())),
         http: reqwest::Client::new(),
         csrf_token,
         settings,
@@ -1116,6 +1126,7 @@ mod tests {
         let vault = Arc::new(SecretVault::open(&paths.config_dir).unwrap());
         let storage = Arc::new(CrenelStorage::open_in_memory(paths.data_dir.join("conversations")).unwrap());
         let audit = Arc::new(AuditLog::open(&paths.data_dir));
+        let scheduler = Arc::new(SchedulerStore::open(&paths.config_dir));
         let providers = Arc::new(Mutex::new(load_or_default_providers(&paths, &vault)));
         Arc::new(DaemonState {
             usage_path: paths.data_dir.join("usage.jsonl"),
@@ -1123,8 +1134,11 @@ mod tests {
             vault,
             storage,
             audit,
+            scheduler,
             policy_rules: Arc::new(Mutex::new(default_rules())),
             approvals: Arc::new(Mutex::new(Vec::new())),
+            subagents: Arc::new(Mutex::new(Vec::new())),
+            tasks: Arc::new(Mutex::new(Vec::new())),
             http: reqwest::Client::new(),
             csrf_token: "test-csrf".into(),
             settings: Arc::new(Mutex::new(AppSettings::default())),

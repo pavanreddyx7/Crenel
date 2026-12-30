@@ -8,6 +8,8 @@ members = [
     "crates/crenel-storage",
     "crates/crenel-policy",
     "crates/crenel-audit",
+    "crates/crenel-custom",
+    "crates/crenel-scheduler",
     "crates/creneld",
 ]
 exclude = [

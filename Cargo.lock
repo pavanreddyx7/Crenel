@@ -338,6 +338,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crenel-custom"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "crenel-dlp"
 version = "0.1.0"
 dependencies = [
@@ -365,6 +374,16 @@ dependencies = [
 name = "crenel-policy"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "crenel-scheduler"
+version = "0.1.0"
+dependencies = [
+ "chrono",
  "serde",
  "serde_json",
  "uuid",
@@ -405,9 +424,11 @@ dependencies = [
  "chrono",
  "crenel-audit",
  "crenel-core",
+ "crenel-custom",
  "crenel-dlp",
  "crenel-llm",
  "crenel-policy",
+ "crenel-scheduler",
  "crenel-storage",
  "crenel-vault",
  "futures-util",

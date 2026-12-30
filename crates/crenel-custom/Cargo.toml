@@ -1,0 +1,11 @@
+[package]
+name = "crenel-custom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hierarchical Rules (24KB/20k budget), progressive-disclosure Skills, Plugins, Custom Agents, Hooks & MCP config loader"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

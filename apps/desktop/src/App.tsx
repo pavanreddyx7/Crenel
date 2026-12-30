@@ -79,6 +79,8 @@ import { ArtifactDrawer } from "./components/ArtifactDrawer";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { BrowserPanel, FilesPanel, ReviewPanel } from "./components/OverviewPanels";
+import { AutomationsPanel, PluginsDrawer, SubagentsPanel, TasksPanel } from "./components/L4Panels";
+import { listSubagents, listTasks } from "./lib/l4Api";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
@@ -122,7 +124,11 @@ export function App() {
   const [messages, setMessages] = React.useState<MessageRecord[]>([]);
   const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
   const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
-  const [activePanel, setActivePanel] = React.useState<"review" | "files" | "terminal" | "browser" | null>(null);
+  const [activePanel, setActivePanel] = React.useState<
+    "review" | "files" | "terminal" | "browser" | "plugins" | "subagents" | "tasks" | "automations" | null
+  >(null);
+  const [subagentCount, setSubagentCount] = React.useState(0);
+  const [taskCount, setTaskCount] = React.useState(0);
   const [workspaceRoot, setWorkspaceRoot] = React.useState("/home/x7/Desktop/project/Crenel-latest");
   const [transcriptOpen, setTranscriptOpen] = React.useState(false);
 
@@ -195,9 +201,20 @@ export function App() {
     }
   }, []);
 
+  const refreshL4Counts = React.useCallback(async () => {
+    try {
+      const [subs, tks] = await Promise.all([listSubagents(), listTasks()]);
+      setSubagentCount(subs.length);
+      setTaskCount(tks.filter((t) => t.status === "running").length);
+    } catch {
+      // Offline
+    }
+  }, []);
+
   React.useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    void refreshL4Counts();
+  }, [loadAll, refreshL4Counts]);
 
   React.useEffect(() => {
     void refreshConvs();
@@ -1146,6 +1163,18 @@ export function App() {
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "browser" && (
         <BrowserPanel onClose={() => setActivePanel(null)} />
       )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "plugins" && (
+        <PluginsDrawer root={workspaceRoot} onClose={() => setActivePanel(null)} />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "subagents" && (
+        <SubagentsPanel onClose={() => setActivePanel(null)} onChanged={() => void refreshL4Counts()} />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "tasks" && (
+        <TasksPanel cwd={workspaceRoot} onClose={() => setActivePanel(null)} onChanged={() => void refreshL4Counts()} />
+      )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "automations" && (
+        <AutomationsPanel onClose={() => setActivePanel(null)} />
+      )}
 
       {/* Right Overview Bar */}
       {overviewOpen && (
@@ -1166,16 +1195,15 @@ export function App() {
                 [FolderOpen, "Files", "files"],
                 [Terminal, "Terminal", "terminal"],
                 [Globe, "Browser", "browser"],
-                [Puzzle, "Plugins", null],
+                [Puzzle, "Plugins", "plugins"],
               ] as const
             ).map(([Icon, label, pid]) => {
-              const isAct = pid !== null && activePanel === pid && !activeArtifact && !transcriptOpen;
+              const isAct = activePanel === pid && !activeArtifact && !transcriptOpen;
               return (
                 <button
                   key={label}
                   type="button"
                   onClick={() => {
-                    if (!pid) return;
                     setTranscriptOpen(false);
                     setActiveArtId(null);
                     setActivePanel((cur) => (cur === pid ? null : pid));
@@ -1188,9 +1216,37 @@ export function App() {
                 >
                   <Icon className="h-4 w-4" style={{ color: isAct ? "var(--accent)" : "var(--text-muted)" }} />
                   <span className="flex-1">{label}</span>
+                  {pid === "plugins" && <ChevronRight className="h-3.5 w-3.5 opacity-60" />}
                 </button>
               );
             })}
+            <div className="my-2 border-t" style={{ borderColor: "var(--border-subtle)" }} />
+            <button
+              type="button"
+              onClick={() => { setTranscriptOpen(false); setActiveArtId(null); setActivePanel((c) => (c === "subagents" ? null : "subagents")); }}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold"
+              style={{ color: activePanel === "subagents" ? "var(--accent)" : "var(--text-muted)" }}
+            >
+              <span>Subagents</span>
+              <span>{subagentCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setTranscriptOpen(false); setActiveArtId(null); setActivePanel((c) => (c === "tasks" ? null : "tasks")); }}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold"
+              style={{ color: activePanel === "tasks" ? "var(--accent)" : "var(--text-muted)" }}
+            >
+              <span>Background Tasks</span>
+              <span>{taskCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setTranscriptOpen(false); setActiveArtId(null); setActivePanel((c) => (c === "automations" ? null : "automations")); }}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold"
+              style={{ color: activePanel === "automations" ? "var(--accent)" : "var(--text-muted)" }}
+            >
+              <span>Scheduled Tasks</span>
+            </button>
             <div className="my-2 border-t" style={{ borderColor: "var(--border-subtle)" }} />
             <div className="px-2.5 py-1 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
               Artifacts · {artifacts.length}
