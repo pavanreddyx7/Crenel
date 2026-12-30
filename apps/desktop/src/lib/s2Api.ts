@@ -215,3 +215,179 @@ export const cancelJob = (id: string) =>
   req<{ ok: boolean }>(`/api/s2/jobs/${encodeURIComponent(id)}/cancel`, {
     method: "POST",
   });
+
+// --- Stage 2 S2: Profiles, Agent Presets, Findings, Attack Graph & Reports ---
+
+export interface SecurityProfile {
+  id: string;
+  name: string;
+  description: string;
+  frameworks: string[];
+  recommended_tools: string[];
+  max_rps: number;
+  allowed_risk_tiers: RiskTier[];
+  focus_areas: string[];
+}
+
+export interface ProfileSuggestion {
+  profile_id: string;
+  name: string;
+  confidence: number;
+  matched_signals: string[];
+}
+
+export interface SecurityAgentPreset {
+  id: string;
+  role: string;
+  model_hint: string;
+  risk_tier: string;
+  workspace_mode: string;
+  description: string;
+  prompt: string;
+}
+
+export interface FindingRecord {
+  id: string;
+  fingerprint: string;
+  title: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  cvss: number;
+  cwe: string;
+  owasp: string;
+  status: "open" | "confirmed" | "false_positive" | "duplicate" | "remediated";
+  asset: string;
+  endpoint: string;
+  tool_source: string;
+  evidence: string;
+  remediation: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AssetRecord {
+  id: string;
+  kind: string;
+  value: string;
+  source: string;
+  created_at: number;
+}
+
+export interface GraphEdge {
+  id: string;
+  src_id: string;
+  src_label: string;
+  dst_id: string;
+  dst_label: string;
+  relation: string;
+  created_at: number;
+}
+
+export interface GraphSnapshot {
+  assets: AssetRecord[];
+  findings: FindingRecord[];
+  edges: GraphEdge[];
+}
+
+export const listProfiles = () =>
+  req<{ profiles: SecurityProfile[] }>("/api/s2/profiles");
+
+export const suggestProfiles = (workspace_path: string, target_hint: string) =>
+  req<{ suggestions: ProfileSuggestion[] }>("/api/s2/profiles/suggest", {
+    method: "POST",
+    body: JSON.stringify({ workspace_path, target_hint }),
+  });
+
+export const applyProfile = (id: string) =>
+  req<{ profile: SecurityProfile; scope: ScopePolicy; fabric_synced: boolean }>(
+    `/api/s2/profiles/${encodeURIComponent(id)}/apply`,
+    { method: "POST" }
+  );
+
+export const listAgentPresets = () =>
+  req<{ presets: SecurityAgentPreset[] }>("/api/s2/agents/presets");
+
+export const listFindings = () =>
+  req<{ findings: FindingRecord[] }>("/api/s2/findings");
+
+export const createFinding = (payload: {
+  title: string;
+  severity: string;
+  cvss?: number;
+  cwe?: string;
+  owasp?: string;
+  asset?: string;
+  endpoint?: string;
+  tool_source?: string;
+  evidence?: string;
+  remediation?: string;
+}) =>
+  req<{ finding: FindingRecord; created: boolean; deduplicated: boolean }>(
+    "/api/s2/findings",
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+
+export const patchFindingStatus = (id: string, status: string) =>
+  req<{ finding: FindingRecord }>(`/api/s2/findings/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+
+export const deleteFinding = (id: string) =>
+  req<{ deleted: boolean }>(`/api/s2/findings/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+
+export const saveProxyFinding = (payload: {
+  title: string;
+  severity: string;
+  host: string;
+  path: string;
+  raw_request: string;
+  raw_response: string;
+}) =>
+  req<{ finding: FindingRecord; created: boolean }>(
+    "/api/s2/proxy/save-finding",
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+
+export const getGraph = () => req<GraphSnapshot>("/api/s2/graph");
+
+export const upsertAsset = (kind: string, value: string) =>
+  req<{ asset: AssetRecord }>("/api/s2/assets", {
+    method: "POST",
+    body: JSON.stringify({ kind, value }),
+  });
+
+export const createEdge = (payload: {
+  src_id: string;
+  src_label: string;
+  dst_id: string;
+  dst_label: string;
+  relation: string;
+}) =>
+  req<{ edge: GraphEdge }>("/api/s2/edges", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const deleteEdge = (id: string) =>
+  req<{ deleted: boolean }>(`/api/s2/edges/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+
+export const sarifReportUrl = () => `${BASE}/api/s2/reports/sarif`;
+
+export const getMarkdownReport = async (profile?: string) => {
+  const res = await fetch(
+    `${BASE}/api/s2/reports/markdown${profile ? `?profile=${encodeURIComponent(profile)}` : ""}`
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+};
+
+export const getMermaidReport = async () => {
+  const res = await fetch(`${BASE}/api/s2/reports/mermaid`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+};
+

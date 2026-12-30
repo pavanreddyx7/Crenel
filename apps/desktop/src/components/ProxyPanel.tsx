@@ -21,6 +21,7 @@ import {
   listIntercepts,
   listProxyHistory,
   prepareAskAgent,
+  saveProxyFinding,
   sendRepeater,
   updateProxyConfig,
   type FabricStatus,
@@ -474,6 +475,25 @@ export function ProxyPanel({
                   style={{ color: "var(--accent)", border: "1px solid var(--border-subtle)" }}
                 >
                   <Sparkles className="h-3 w-3" /> Ask Agent (DLP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void saveProxyFinding({
+                      title: `Review ${selected.method} ${selected.path}`,
+                      severity: selected.status >= 500 ? "medium" : "info",
+                      host: selected.host,
+                      path: selected.path,
+                      raw_request: selected.raw_request,
+                      raw_response: selected.raw_response,
+                    })
+                      .then((r) => flash(r.created ? "Saved to Findings DB (DLP-redacted)" : "Already in Findings DB"))
+                      .catch((e) => setErr(String(e)))
+                  }
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px]"
+                  style={{ color: "var(--text-secondary)", border: "1px solid var(--border-subtle)" }}
+                >
+                  <ShieldAlert className="h-3 w-3" /> Save Finding
                 </button>
               </div>
               <div className="grid flex-1 grid-cols-2 divide-x overflow-hidden" style={{ borderColor: "var(--border-subtle)" }}>

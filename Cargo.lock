@@ -398,13 +398,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "crenel-sec"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crenel-scope",
+ "crenel-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crenel-storage"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.27",
  "uuid",
 ]
@@ -438,6 +451,7 @@ dependencies = [
  "crenel-policy",
  "crenel-scheduler",
  "crenel-scope",
+ "crenel-sec",
  "crenel-storage",
  "crenel-vault",
  "futures-util",

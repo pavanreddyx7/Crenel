@@ -42,6 +42,7 @@ mod l3;
 mod l4;
 mod l5;
 mod s2;
+mod s2_hub;
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -333,6 +334,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .merge(l4::routes())
         .merge(l5::routes())
         .merge(s2::routes())
+        .merge(s2_hub::routes())
         .layer(cors)
         .with_state(state)
 }

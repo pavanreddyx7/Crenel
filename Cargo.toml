@@ -8,6 +8,7 @@ members = [
     "crates/crenel-storage",
     "crates/crenel-policy",
     "crates/crenel-scope",
+    "crates/crenel-sec",
     "crates/crenel-audit",
     "crates/crenel-custom",
     "crates/crenel-scheduler",

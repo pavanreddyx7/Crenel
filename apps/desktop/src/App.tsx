@@ -12,6 +12,7 @@ import {
   Globe,
   ArrowLeftRight,
   Shield,
+  GitBranch,
   Puzzle,
   FileText,
   MoreVertical,
@@ -84,6 +85,7 @@ import { BrowserPanel, FilesPanel, ReviewPanel } from "./components/OverviewPane
 import { AutomationsPanel, PluginsDrawer, SubagentsPanel, TasksPanel } from "./components/L4Panels";
 import { ProxyPanel } from "./components/ProxyPanel";
 import { SecurityToolsPanel } from "./components/SecurityToolsPanel";
+import { SecurityHubPanel } from "./components/SecurityHubPanel";
 import { listSubagents, listTasks } from "./lib/l4Api";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -129,7 +131,7 @@ export function App() {
   const [artifacts, setArtifacts] = React.useState<ArtifactRecord[]>([]);
   const [activeArtId, setActiveArtId] = React.useState<string | null>(null);
   const [activePanel, setActivePanel] = React.useState<
-    "review" | "files" | "terminal" | "browser" | "proxy" | "security" | "plugins" | "subagents" | "tasks" | "automations" | null
+    "review" | "files" | "terminal" | "browser" | "proxy" | "security" | "hub" | "plugins" | "subagents" | "tasks" | "automations" | null
   >(null);
   const [subagentCount, setSubagentCount] = React.useState(0);
   const [taskCount, setTaskCount] = React.useState(0);
@@ -1188,6 +1190,29 @@ export function App() {
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "security" && (
         <SecurityToolsPanel onClose={() => setActivePanel(null)} />
       )}
+      {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "hub" && (
+        <SecurityHubPanel
+          workspaceRoot={workspaceRoot}
+          onClose={() => setActivePanel(null)}
+          onSubagentSpawned={() => void refreshL4Counts()}
+          onSaveArtifact={(title, kind, content) => {
+            if (!activeConvId) {
+              void createConversation({ title }).then((c) => {
+                setActiveConvId(c.id);
+                void createArtifact({ conv_id: c.id, title, kind, content }).then((a) => {
+                  setArtifacts((p) => [a, ...p]);
+                  setActiveArtId(a.id);
+                });
+              });
+              return;
+            }
+            void createArtifact({ conv_id: activeConvId, title, kind, content }).then((a) => {
+              setArtifacts((p) => [a, ...p]);
+              setActiveArtId(a.id);
+            });
+          }}
+        />
+      )}
       {overviewOpen && !transcriptOpen && !activeArtifact && activePanel === "plugins" && (
         <PluginsDrawer root={workspaceRoot} onClose={() => setActivePanel(null)} />
       )}
@@ -1222,12 +1247,13 @@ export function App() {
                 [Globe, "Browser", "browser"],
                 [ArrowLeftRight, "Proxy & Repeater", "proxy"],
                 [Shield, "Scope & Tools", "security"],
+                [GitBranch, "Findings & Graph", "hub"],
                 [Puzzle, "Plugins", "plugins"],
               ] as const
             )
               .filter(([, , pid]) =>
                 settings.interface_layout === "knowledge"
-                  ? pid !== "review" && pid !== "terminal" && pid !== "proxy" && pid !== "security"
+                  ? pid !== "review" && pid !== "terminal" && pid !== "proxy" && pid !== "security" && pid !== "hub"
                   : true
               )
               .map(([Icon, label, pid]) => {
@@ -1349,6 +1375,7 @@ export function App() {
                   ["Open Terminal (PTY)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("terminal"); }],
                   ["Open Proxy & Repeater (Burp-lite)", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("proxy"); }],
                   ["Open Scope & Security Tools", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("security"); }],
+                  ["Open Findings, Graph & Profiles", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("hub"); }],
                   ["Open Plugins & MCP", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("plugins"); }],
                   ["Open Scheduled Tasks", () => { setOverviewOpen(true); setActiveArtId(null); setTranscriptOpen(false); setActivePanel("automations"); }],
                 ] as const

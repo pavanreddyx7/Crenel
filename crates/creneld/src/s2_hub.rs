@@ -1,0 +1,345 @@
+use std::path::Path as FsPath;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use crenel_dlp::redact;
+use crenel_sec::{
+    builtin_agent_presets, builtin_profiles, suggest_profile, to_markdown_report, to_mermaid_graph,
+    to_sarif,
+};
+use crenel_storage::NewFindingInput;
+use serde::Deserialize;
+
+use crate::DaemonState;
+
+pub fn routes() -> Router<Arc<DaemonState>> {
+    Router::new()
+        // Profiles & Security Agent Presets
+        .route("/api/s2/profiles", get(handle_list_profiles))
+        .route("/api/s2/profiles/suggest", post(handle_suggest_profile))
+        .route("/api/s2/profiles/{id}/apply", post(handle_apply_profile))
+        .route("/api/s2/agents/presets", get(handle_agent_presets))
+        // Findings & Triage
+        .route(
+            "/api/s2/findings",
+            get(handle_list_findings).post(handle_upsert_finding),
+        )
+        .route(
+            "/api/s2/findings/{id}",
+            patch(handle_patch_finding).delete(handle_delete_finding),
+        )
+        .route("/api/s2/proxy/save-finding", post(handle_proxy_save_finding))
+        // Asset & Attack-Path Graph
+        .route("/api/s2/graph", get(handle_graph))
+        .route("/api/s2/assets", post(handle_upsert_asset))
+        .route("/api/s2/edges", post(handle_create_edge))
+        .route("/api/s2/edges/{id}", delete(handle_delete_edge))
+        // Compliance & SARIF Reports
+        .route("/api/s2/reports/sarif", get(handle_report_sarif))
+        .route("/api/s2/reports/markdown", get(handle_report_markdown))
+        .route("/api/s2/reports/mermaid", get(handle_report_mermaid))
+}
+
+fn db_err<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+async fn handle_list_profiles() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "profiles": builtin_profiles() }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SuggestReq {
+    #[serde(default)]
+    workspace_path: String,
+    #[serde(default)]
+    target_hint: String,
+}
+
+async fn handle_suggest_profile(Json(req): Json<SuggestReq>) -> Json<serde_json::Value> {
+    let suggestions = suggest_profile(FsPath::new(&req.workspace_path), &req.target_hint);
+    Json(serde_json::json!({ "suggestions": suggestions }))
+}
+
+async fn handle_apply_profile(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let Some(profile) = builtin_profiles().into_iter().find(|p| p.id == id) else {
+        return Err((StatusCode::NOT_FOUND, format!("unknown profile: {id}")));
+    };
+
+    let next_scope = {
+        let mut sc = state.scope.lock().expect("scope lock");
+        sc.max_rps = profile.max_rps;
+        sc.allowed_risk_tiers = profile.allowed_risk_tiers.clone();
+        sc.engagement_name = format!("{} Profile", profile.name);
+        let copy = sc.clone();
+        let _ = copy.save(&state.paths.config_dir.join("scope.json"));
+        copy
+    };
+
+    let _ = state.audit.append(
+        "user",
+        "security_profile_applied",
+        &serde_json::json!({
+            "profile_id": profile.id,
+            "max_rps": profile.max_rps,
+            "frameworks": profile.frameworks
+        }),
+    );
+
+    // Best-effort sync to running Go fabric
+    let fabric_url = format!("{}/api/scope", state.fabric_url.trim_end_matches('/'));
+    let synced = state
+        .http
+        .put(fabric_url)
+        .json(&next_scope)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+
+    Ok(Json(serde_json::json!({
+        "profile": profile,
+        "scope": next_scope,
+        "fabric_synced": synced
+    })))
+}
+
+async fn handle_agent_presets() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "presets": builtin_agent_presets() }))
+}
+
+async fn handle_list_findings(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let items = state.storage.list_findings().map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "findings": items })))
+}
+
+async fn handle_upsert_finding(
+    State(state): State<Arc<DaemonState>>,
+    Json(input): Json<NewFindingInput>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let (rec, created) = state.storage.upsert_finding(input).map_err(db_err)?;
+    if created {
+        let _ = state.audit.append(
+            "user",
+            "finding_created",
+            &serde_json::json!({ "id": rec.id, "severity": rec.severity, "title": rec.title }),
+        );
+    }
+    let code = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        code,
+        Json(serde_json::json!({ "finding": rec, "created": created, "deduplicated": !created })),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchFindingReq {
+    status: String,
+}
+
+async fn handle_patch_finding(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Json(req): Json<PatchFindingReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    match state.storage.update_finding_status(&id, &req.status).map_err(db_err)? {
+        Some(f) => {
+            let _ = state.audit.append(
+                "user",
+                "finding_triaged",
+                &serde_json::json!({ "id": f.id, "status": f.status }),
+            );
+            Ok(Json(serde_json::json!({ "finding": f })))
+        }
+        None => Err((StatusCode::NOT_FOUND, "finding not found".into())),
+    }
+}
+
+async fn handle_delete_finding(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ok = state.storage.delete_finding(&id).map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "deleted": ok })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ProxySaveFindingReq {
+    title: String,
+    #[serde(default = "default_med")]
+    severity: String,
+    host: String,
+    path: String,
+    raw_request: String,
+    #[serde(default)]
+    raw_response: String,
+}
+
+fn default_med() -> String {
+    "medium".into()
+}
+
+fn mask_headers_simple(raw: &str) -> String {
+    raw.lines()
+        .map(|l| {
+            let lower = l.to_ascii_lowercase();
+            for p in ["authorization:", "cookie:", "set-cookie:", "x-api-key:"] {
+                if lower.starts_with(p) {
+                    let name = l.split(':').next().unwrap_or("Header");
+                    return format!("{name}: [REDACTED:HEADER_SECRET]");
+                }
+            }
+            l.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn handle_proxy_save_finding(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<ProxySaveFindingReq>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let evidence = format!(
+        "Request:\n{}\n\nResponse:\n{}",
+        redact(&mask_headers_simple(&req.raw_request)).redacted_text.chars().take(1500).collect::<String>(),
+        redact(&mask_headers_simple(&req.raw_response)).redacted_text.chars().take(1500).collect::<String>()
+    );
+    let _ = state.storage.upsert_asset("domain", &req.host, "proxy");
+    let (rec, created) = state
+        .storage
+        .upsert_finding(NewFindingInput {
+            title: req.title,
+            severity: req.severity,
+            cvss: 5.3,
+            cwe: "".into(),
+            owasp: "OWASP".into(),
+            asset: req.host,
+            endpoint: req.path,
+            tool_source: "proxy".into(),
+            evidence,
+            remediation: "Review captured endpoint authorization, headers, and input validation.".into(),
+        })
+        .map_err(db_err)?;
+    Ok((
+        if created { StatusCode::CREATED } else { StatusCode::OK },
+        Json(serde_json::json!({ "finding": rec, "created": created })),
+    ))
+}
+
+async fn handle_graph(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let snap = state.storage.graph_snapshot().map_err(db_err)?;
+    Ok(Json(serde_json::to_value(snap).unwrap_or_default()))
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetReq {
+    kind: String,
+    value: String,
+    #[serde(default = "default_manual")]
+    source: String,
+}
+
+fn default_manual() -> String {
+    "manual".into()
+}
+
+async fn handle_upsert_asset(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<AssetReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let a = state
+        .storage
+        .upsert_asset(&req.kind, &req.value, &req.source)
+        .map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "asset": a })))
+}
+
+#[derive(Debug, Deserialize)]
+struct EdgeReq {
+    src_id: String,
+    src_label: String,
+    dst_id: String,
+    dst_label: String,
+    relation: String,
+}
+
+async fn handle_create_edge(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<EdgeReq>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let e = state
+        .storage
+        .create_edge(&req.src_id, &req.src_label, &req.dst_id, &req.dst_label, &req.relation)
+        .map_err(db_err)?;
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "edge": e }))))
+}
+
+async fn handle_delete_edge(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ok = state.storage.delete_edge(&id).map_err(db_err)?;
+    Ok(Json(serde_json::json!({ "deleted": ok })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportQuery {
+    profile: Option<String>,
+}
+
+async fn handle_report_sarif(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let findings = state.storage.list_findings().map_err(db_err)?;
+    let sarif = to_sarif(&findings);
+    Ok((
+        StatusCode::OK,
+        [
+            ("content-type", "application/json; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"crenel-report.sarif.json\""),
+        ],
+        serde_json::to_string_pretty(&sarif).unwrap_or_else(|_| "{}".into()),
+    ))
+}
+
+async fn handle_report_markdown(
+    State(state): State<Arc<DaemonState>>,
+    Query(q): Query<ReportQuery>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let findings = state.storage.list_findings().map_err(db_err)?;
+    let edges = state.storage.list_edges().map_err(db_err)?;
+    let md = to_markdown_report(q.profile.as_deref(), &findings, &edges);
+    Ok((
+        StatusCode::OK,
+        [("content-type", "text/markdown; charset=utf-8")],
+        md,
+    ))
+}
+
+async fn handle_report_mermaid(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let findings = state.storage.list_findings().map_err(db_err)?;
+    let edges = state.storage.list_edges().map_err(db_err)?;
+    let mmd = to_mermaid_graph(&edges, &findings);
+    Ok((
+        StatusCode::OK,
+        [("content-type", "text/plain; charset=utf-8")],
+        mmd,
+    ))
+}

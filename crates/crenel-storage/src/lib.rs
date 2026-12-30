@@ -8,6 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod sec;
+pub use sec::*;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -207,6 +210,7 @@ impl CrenelStorage {
             CREATE INDEX IF NOT EXISTS idx_convs_sort ON conversations(pinned DESC, updated_at DESC);
             "#,
         )?;
+        sec::migrate_stage2(&conn)?;
         Ok(())
     }
 
