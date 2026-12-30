@@ -327,6 +327,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crenel-cli"
+version = "0.1.0"
+dependencies = [
+ "crenel-audit",
+ "crenel-core",
+ "crenel-dlp",
+ "crenel-scope",
+ "crenel-sec",
+ "serde_json",
+]
+
+[[package]]
 name = "crenel-core"
 version = "0.1.0"
 dependencies = [

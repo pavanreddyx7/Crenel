@@ -12,6 +12,7 @@ members = [
     "crates/crenel-audit",
     "crates/crenel-custom",
     "crates/crenel-scheduler",
+    "crates/crenel-cli",
     "crates/creneld",
 ]
 exclude = [

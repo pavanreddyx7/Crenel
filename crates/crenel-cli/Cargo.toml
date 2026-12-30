@@ -1,0 +1,18 @@
+[package]
+name = "crenel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI companion for Crenel Core & Crenel Security (CI/CD, scope checks, router, parsers, DLP, audit)"
+
+[[bin]]
+name = "crenel"
+path = "src/main.rs"
+
+[dependencies]
+crenel-audit = { path = "../crenel-audit" }
+crenel-core = { path = "../crenel-core" }
+crenel-dlp = { path = "../crenel-dlp" }
+crenel-scope = { path = "../crenel-scope" }
+crenel-sec = { path = "../crenel-sec" }
+serde_json.workspace = true
