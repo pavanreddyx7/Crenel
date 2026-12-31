@@ -470,18 +470,18 @@ func TestSafeBuffer4MiBCapAndTruncation(t *testing.T) {
 	}
 }
 
-func waitForJobDone(t *testing.T, tr *ToolRunner, id string, wait time.Duration) ToolJob {
+func waitForJobDone(t *testing.T, tr *ToolRunner, id string, wait time.Duration) *ToolJob {
 	t.Helper()
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		j, ok := tr.GetJob(id)
 		if ok && j.Status != "running" {
-			return *j
+			return j
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("job %s did not finish within %s", id, wait)
-	return ToolJob{}
+	return nil
 }
 
 func TestJobTimeoutKillsHungProcess(t *testing.T) {
@@ -508,7 +508,7 @@ func TestJobTimeoutKillsHungProcess(t *testing.T) {
 		t.Fatalf("timeout took too long: %s", time.Since(start))
 	}
 	if !done.TimedOut || done.Status != "failed" || done.ExitCode != 124 {
-		t.Fatalf("expected timed out failed job (124), got %+v", done)
+		t.Fatalf("expected timed out failed job (124), got status=%s timed_out=%v exit_code=%d", done.Status, done.TimedOut, done.ExitCode)
 	}
 }
 
@@ -557,7 +557,7 @@ func TestJobCancelViaHTTPDeleteAndPost(t *testing.T) {
 		}
 		done := waitForJobDone(t, tr, job.ID, 5*time.Second)
 		if done.Status != "cancelled" {
-			t.Fatalf("expected cancelled after %s, got %+v", method, done)
+			t.Fatalf("expected cancelled after %s, got status=%s exit_code=%d", method, done.Status, done.ExitCode)
 		}
 	}
 
