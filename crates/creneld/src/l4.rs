@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -9,16 +11,227 @@ use axum::{Json, Router};
 use chrono::Utc;
 use crenel_custom::{
     create_skill_file, default_plugins, discover_rules, discover_skills, load_json_or, new_agent,
-    save_json, CustomAgentDef, CustomizationsSnapshot, HookDef, McpServerConfig, PluginEntry,
-    TOTAL_RULES_TOKEN_BUDGET,
+    normalize_mcp_tools_list, save_json, CustomAgentDef, CustomizationsSnapshot, HookDef,
+    McpServerConfig, McpServerStatus, McpToolSchema, PluginEntry, TOTAL_RULES_TOKEN_BUDGET,
 };
+use crenel_dlp::redact;
+use crenel_policy::{evaluate, PolicyDecision};
 use crenel_scheduler::Automation;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::DaemonState;
+
+fn mcp_connections() -> &'static Mutex<HashMap<String, McpServerStatus>> {
+    static STORE: OnceLock<Mutex<HashMap<String, McpServerStatus>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Returns all tools currently discovered from live connected MCP servers
+/// (each tagged with `source: "mcp:<server>"`).
+pub fn list_connected_mcp_tools() -> Vec<McpToolSchema> {
+    let map = mcp_connections().lock().expect("mcp_connections lock");
+    let mut out = Vec::new();
+    for status in map.values() {
+        if status.connected {
+            out.extend(status.tools.clone());
+        }
+    }
+    out
+}
+
+fn split_stdio_target(target: &str) -> Result<(String, Vec<String>), String> {
+    let parts: Vec<String> = target
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+    if parts.is_empty() {
+        return Err("MCP stdio target command is empty".into());
+    }
+    Ok((parts[0].clone(), parts[1..].to_vec()))
+}
+
+async fn mcp_stdio_rpc(
+    target: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let (bin, args) = split_stdio_target(target)?;
+    let mut child = Command::new(&bin)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn MCP server '{bin}': {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "MCP stdio stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "MCP stdio stdout unavailable".to_string())?;
+
+    let init_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "crenel", "version": "4.0.0" }
+        }
+    });
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params
+    });
+
+    let init_line = format!("{init_req}\n");
+    let req_line = format!("{req}\n");
+    stdin
+        .write_all(init_line.as_bytes())
+        .await
+        .map_err(|e| format!("MCP initialize write failed: {e}"))?;
+    stdin
+        .write_all(req_line.as_bytes())
+        .await
+        .map_err(|e| format!("MCP request write failed: {e}"))?;
+    let _ = stdin.flush().await;
+
+    let mut lines = BufReader::new(stdout).lines();
+    let res = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                if v.get("id").and_then(|x| x.as_u64()) == Some(2) {
+                    return Ok(v);
+                }
+            }
+        }
+        Err("MCP server closed stdout before responding".into())
+    })
+    .await
+    .map_err(|_| "MCP stdio RPC timed out (10s)".to_string())?;
+
+    let _ = child.kill().await;
+    res
+}
+
+async fn mcp_http_rpc(
+    client: &reqwest::Client,
+    target: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let url = target.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("MCP HTTP target must start with http:// or https://".into());
+    }
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params
+    });
+    let resp = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .timeout(Duration::from_secs(12))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("MCP HTTP request failed: {e}"))?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(format!("MCP HTTP {code}: {}", txt.chars().take(240).collect::<String>()));
+    }
+    let raw = resp.text().await.unwrap_or_default();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+        return Ok(v);
+    }
+    // Support streamable-http SSE responses (`data: {...}`)
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(d) = t.strip_prefix("data:") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(d.trim()) {
+                return Ok(v);
+            }
+        }
+    }
+    Err("Unable to parse MCP HTTP JSON/SSE response".into())
+}
+
+async fn mcp_rpc(
+    state: &DaemonState,
+    cfg: &McpServerConfig,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match cfg.transport.trim().to_ascii_lowercase().as_str() {
+        "stdio" => mcp_stdio_rpc(&cfg.target, method, params).await,
+        "http" | "streamable-http" => mcp_http_rpc(&state.http, &cfg.target, method, params).await,
+        other => Err(format!("Unsupported MCP transport: {other}")),
+    }
+}
+
+/// Calls a tool on a configured MCP server with policy, DLP redaction, and audit logging.
+pub async fn call_mcp_tool(
+    state: &Arc<DaemonState>,
+    server_name: &str,
+    tool_name: &str,
+    arguments: serde_json::Value,
+) -> Result<String, String> {
+    let servers: Vec<McpServerConfig> = load_json_or(&mcp_path(state), Vec::new());
+    let Some(cfg) = servers.into_iter().find(|s| s.name == server_name && s.enabled) else {
+        return Err(format!("MCP server '{server_name}' not found or disabled"));
+    };
+
+    let pol_target = format!("mcp:{server_name}:{tool_name}");
+    let rules = state.policy_rules.lock().expect("rules lock").clone();
+    let pol = evaluate(&rules, "mcp_tool", &pol_target);
+    if pol.decision == PolicyDecision::Deny {
+        return Err(format!("POLICY DENIED: {}", pol.reason));
+    }
+
+    let rpc = mcp_rpc(
+        state,
+        &cfg,
+        "tools/call",
+        serde_json::json!({
+            "name": tool_name,
+            "arguments": arguments
+        }),
+    )
+    .await?;
+
+    let raw_out = rpc
+        .get("result")
+        .map(|r| serde_json::to_string_pretty(r).unwrap_or_else(|_| r.to_string()))
+        .unwrap_or_else(|| serde_json::to_string_pretty(&rpc).unwrap_or_default());
+    let rep = redact(&raw_out);
+    let _ = state.audit.append(
+        "agent",
+        "mcp_tool_called",
+        &serde_json::json!({
+            "server": server_name,
+            "tool": tool_name,
+            "dlp_redactions": rep.total_redactions
+        }),
+    );
+    Ok(rep.redacted_text.chars().take(4000).collect())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubagentRecord {
@@ -124,7 +337,11 @@ pub fn routes() -> Router<Arc<DaemonState>> {
         .route("/api/customizations", get(handle_get_customizations))
         .route("/api/customizations/plugins/toggle", post(handle_toggle_plugin))
         .route("/api/customizations/mcp", post(handle_add_mcp))
+        .route("/api/customizations/mcp/status", get(handle_mcp_status))
         .route("/api/customizations/mcp/{name}", delete(handle_delete_mcp))
+        .route("/api/customizations/mcp/{name}/connect", post(handle_connect_mcp))
+        .route("/api/customizations/mcp/{name}/disconnect", post(handle_disconnect_mcp))
+        .route("/api/customizations/mcp/{name}/call", post(handle_call_mcp_tool))
         .route("/api/customizations/agents", post(handle_add_agent))
         .route("/api/customizations/agents/{id}", delete(handle_delete_agent))
         .route("/api/customizations/skills", post(handle_create_skill))
@@ -165,6 +382,9 @@ async fn handle_stop_subagent(
     State(state): State<Arc<DaemonState>>,
     Path(id): Path<String>,
 ) -> StatusCode {
+    if let Some(tok) = state.active_cancels.lock().expect("cancels lock").remove(&id) {
+        tok.cancel();
+    }
     let mut list = state.subagents.lock().expect("subagents lock");
     if let Some(s) = list.iter_mut().find(|x| x.id == id) {
         s.status = "stopped".into();
@@ -231,6 +451,23 @@ async fn handle_spawn_task(
             return;
         };
 
+        if let Some(stderr) = child.stderr.take() {
+            let tasks_err = tasks_arc.clone();
+            let id_err = id.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let mut list = tasks_err.lock().expect("tasks lock");
+                    if let Some(t) = list.iter_mut().find(|x| x.id == id_err) {
+                        t.log_tail.push(format!("[stderr] {line}"));
+                        if t.log_tail.len() > 80 {
+                            let excess = t.log_tail.len() - 80;
+                            t.log_tail.drain(0..excess);
+                        }
+                    }
+                }
+            });
+        }
         if let Some(stdout) = child.stdout.take() {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -347,10 +584,129 @@ async fn handle_delete_mcp(
     State(state): State<Arc<DaemonState>>,
     Path(name): Path<String>,
 ) -> Json<Vec<McpServerConfig>> {
+    mcp_connections().lock().expect("mcp_connections lock").remove(&name);
     let mut list: Vec<McpServerConfig> = load_json_or(&mcp_path(&state), Vec::new());
     list.retain(|m| m.name != name);
     save_json(&mcp_path(&state), &list);
     Json(list)
+}
+
+async fn handle_mcp_status(State(state): State<Arc<DaemonState>>) -> Json<Vec<McpServerStatus>> {
+    let servers: Vec<McpServerConfig> = load_json_or(&mcp_path(&state), Vec::new());
+    let conns = mcp_connections().lock().expect("mcp_connections lock");
+    let out = servers
+        .into_iter()
+        .map(|s| {
+            if let Some(st) = conns.get(&s.name) {
+                st.clone()
+            } else {
+                McpServerStatus {
+                    name: s.name,
+                    transport: s.transport,
+                    target: s.target,
+                    enabled: s.enabled,
+                    connected: false,
+                    tool_count: 0,
+                    tools: Vec::new(),
+                    last_error: None,
+                }
+            }
+        })
+        .collect();
+    Json(out)
+}
+
+async fn handle_connect_mcp(
+    State(state): State<Arc<DaemonState>>,
+    Path(name): Path<String>,
+) -> Result<Json<McpServerStatus>, (StatusCode, String)> {
+    let servers: Vec<McpServerConfig> = load_json_or(&mcp_path(&state), Vec::new());
+    let Some(cfg) = servers.into_iter().find(|s| s.name == name) else {
+        return Err((StatusCode::NOT_FOUND, format!("MCP server '{name}' not found")));
+    };
+
+    let status = match mcp_rpc(&state, &cfg, "tools/list", serde_json::json!({})).await {
+        Ok(resp) => {
+            let tools = normalize_mcp_tools_list(&cfg.name, &resp);
+            let st = McpServerStatus {
+                name: cfg.name.clone(),
+                transport: cfg.transport.clone(),
+                target: cfg.target.clone(),
+                enabled: cfg.enabled,
+                connected: true,
+                tool_count: tools.len(),
+                tools,
+                last_error: None,
+            };
+            let _ = state.audit.append(
+                "user",
+                "mcp_connected",
+                &serde_json::json!({ "server": cfg.name, "transport": cfg.transport, "tool_count": st.tool_count }),
+            );
+            st
+        }
+        Err(e) => McpServerStatus {
+            name: cfg.name.clone(),
+            transport: cfg.transport.clone(),
+            target: cfg.target.clone(),
+            enabled: cfg.enabled,
+            connected: false,
+            tool_count: 0,
+            tools: Vec::new(),
+            last_error: Some(e),
+        },
+    };
+
+    mcp_connections()
+        .lock()
+        .expect("mcp_connections lock")
+        .insert(cfg.name, status.clone());
+    Ok(Json(status))
+}
+
+async fn handle_disconnect_mcp(
+    State(state): State<Arc<DaemonState>>,
+    Path(name): Path<String>,
+) -> StatusCode {
+    mcp_connections()
+        .lock()
+        .expect("mcp_connections lock")
+        .remove(&name);
+    let _ = state.audit.append(
+        "user",
+        "mcp_disconnected",
+        &serde_json::json!({ "server": name }),
+    );
+    StatusCode::OK
+}
+
+#[derive(Debug, Deserialize)]
+struct CallMcpToolReq {
+    tool_name: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
+}
+
+async fn handle_call_mcp_tool(
+    State(state): State<Arc<DaemonState>>,
+    Path(name): Path<String>,
+    Json(req): Json<CallMcpToolReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let output = call_mcp_tool(&state, &name, &req.tool_name, req.arguments)
+        .await
+        .map_err(|e| {
+            let code = if e.starts_with("POLICY DENIED") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (code, e)
+        })?;
+    Ok(Json(serde_json::json!({
+        "server": name,
+        "tool_name": req.tool_name,
+        "output": output
+    })))
 }
 
 async fn handle_add_agent(
@@ -433,4 +789,17 @@ async fn handle_delete_automation(
     Path(id): Path<String>,
 ) -> StatusCode {
     if state.scheduler.delete(&id) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_stdio_target_rejects_empty_and_splits_args() {
+        assert!(split_stdio_target("   ").is_err());
+        let (bin, args) = split_stdio_target("npx -y @modelcontextprotocol/server-filesystem /tmp").unwrap();
+        assert_eq!(bin, "npx");
+        assert_eq!(args, vec!["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]);
+    }
 }

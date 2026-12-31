@@ -48,9 +48,73 @@ pub struct CustomAgentDef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub name: String,
-    pub transport: String, // stdio | http
+    pub transport: String, // stdio | http | streamable-http
     pub target: String,    // command or https://.../mcp
     pub enabled: bool,
+}
+
+/// Normalized tool definition discovered from a live MCP server via `tools/list`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolSchema {
+    pub server: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: serde_json::Value,
+    pub source: String, // always "mcp:<server>"
+}
+
+/// Live connection state of a configured MCP server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerStatus {
+    pub name: String,
+    pub transport: String,
+    pub target: String,
+    pub enabled: bool,
+    pub connected: bool,
+    pub tool_count: usize,
+    #[serde(default)]
+    pub tools: Vec<McpToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Normalizes an MCP JSON-RPC `tools/list` response (`result.tools` or bare `{ tools: [...] }`).
+pub fn normalize_mcp_tools_list(server_name: &str, payload: &serde_json::Value) -> Vec<McpToolSchema> {
+    let arr = payload
+        .pointer("/result/tools")
+        .or_else(|| payload.get("tools"))
+        .and_then(|v| v.as_array());
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    let source = format!("mcp:{server_name}");
+    items
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let input_schema = item
+                .get("inputSchema")
+                .or_else(|| item.get("input_schema"))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({ "type": "object", "properties": {} }));
+            Some(McpToolSchema {
+                server: server_name.to_string(),
+                name: name.to_string(),
+                description,
+                input_schema,
+                source: source.clone(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,7 +177,11 @@ pub fn discover_rules(workspace_root: &Path, global_dir: &Path) -> (Vec<Discover
         let bytes = raw.len();
         let truncated = bytes > RULE_MAX_BYTES;
         let capped = if truncated {
-            raw.chars().take(RULE_MAX_BYTES).collect::<String>()
+            let mut end = RULE_MAX_BYTES.min(raw.len());
+            while end > 0 && !raw.is_char_boundary(end) {
+                end -= 1;
+            }
+            raw[..end].to_string()
         } else {
             raw
         };
@@ -194,16 +262,27 @@ pub fn create_skill_file(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
         .collect();
-    let dir = workspace_root.join(".crenel/skills").join(&slug);
+    let safe_slug = if slug.trim_matches('-').is_empty() {
+        format!("skill-{}", &Uuid::new_v4().to_string()[..8])
+    } else {
+        slug.trim_matches('-').to_string()
+    };
+    let safe_desc = description
+        .replace(['\r', '\n'], " ")
+        .replace('"', "'")
+        .trim()
+        .to_string();
+    let dir = workspace_root.join(".crenel/skills").join(&safe_slug);
     fs::create_dir_all(&dir)?;
     let path = dir.join("SKILL.md");
     let body = format!(
-        "---\nname: {slug}\ndescription: {description}\n---\n\n# {name}\n\n{instructions}\n"
+        "---\nname: {safe_slug}\ndescription: \"{safe_desc}\"\n---\n\n# {}\n\n{instructions}\n",
+        name.replace(['\r', '\n'], " ").trim()
     );
     fs::write(&path, body)?;
     Ok(DiscoveredSkill {
-        name: slug,
-        description: description.to_string(),
+        name: safe_slug,
+        description: safe_desc,
         path: path.display().to_string(),
         scope: "workspace".into(),
     })
@@ -288,5 +367,33 @@ mod tests {
         assert!(total_tok <= TOTAL_RULES_TOKEN_BUDGET);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalizes_mcp_tools_list_payload() {
+        let rpc = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [
+                    {
+                        "name": "scan_headers",
+                        "description": "Inspect HTTP security headers",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "url": { "type": "string" } },
+                            "required": ["url"]
+                        }
+                    },
+                    { "name": "" }
+                ]
+            }
+        });
+        let tools = normalize_mcp_tools_list("sec-mcp", &rpc);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].server, "sec-mcp");
+        assert_eq!(tools[0].name, "scan_headers");
+        assert_eq!(tools[0].source, "mcp:sec-mcp");
+        assert_eq!(tools[0].input_schema["required"][0], "url");
     }
 }

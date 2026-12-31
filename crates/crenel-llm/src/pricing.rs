@@ -17,10 +17,10 @@ pub fn lookup_price(provider_id: &str, model: &str) -> ModelPrice {
     }
     if m.contains("opus") {
         ModelPrice { input_per_1m: 15.0, output_per_1m: 75.0 }
-    } else if m.contains("sonnet") || m.contains("claude") {
-        ModelPrice { input_per_1m: 3.0, output_per_1m: 15.0 }
     } else if m.contains("haiku") {
         ModelPrice { input_per_1m: 0.8, output_per_1m: 4.0 }
+    } else if m.contains("sonnet") || m.contains("claude") {
+        ModelPrice { input_per_1m: 3.0, output_per_1m: 15.0 }
     } else if m.contains("deepseek-reasoner") || m.contains("deepseek-r1") {
         ModelPrice { input_per_1m: 0.55, output_per_1m: 2.19 }
     } else if m.contains("deepseek") {
@@ -71,5 +71,8 @@ mod tests {
         assert_eq!(estimate_cost_usd("ollama", "llama3.2", 10_000, 5_000), 0.0);
         assert!(estimate_cost_usd("anthropic", "claude-sonnet-4", 100_000, 50_000) > 0.0);
         assert!(estimate_cost_usd("deepseek", "deepseek-reasoner", 100_000, 50_000) > 0.0);
+        let haiku = lookup_price("anthropic", "claude-3-5-haiku-latest");
+        assert!((haiku.input_per_1m - 0.8).abs() < f64::EPSILON);
+        assert!((haiku.output_per_1m - 4.0).abs() < f64::EPSILON);
     }
 }
