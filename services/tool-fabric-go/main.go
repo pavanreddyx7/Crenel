@@ -33,20 +33,23 @@ func (s *FabricServer) routes() http.Handler {
 				installed++
 			}
 		}
+		rt := detectRuntimes()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":             "ok",
-			"service":            "crenel-fabric-go",
-			"proxy_addr":         s.proxy.Addr(),
-			"proxy_running":      s.proxy.running.Load(),
-			"intercept_enabled":  s.proxy.InterceptEnabled(),
-			"upstream_proxy":     s.proxy.Upstream(),
-			"history_count":      s.proxy.HistoryCount(),
-			"intercept_count":    len(s.proxy.ListIntercepts()),
-			"tools_total":        len(tools),
-			"tools_installed":    installed,
-			"ca_cert_path":       s.ca.certPath,
-			"engagement_name":    s.proxy.Scope().EngagementName,
-			"block_out_of_scope": s.proxy.Scope().BlockOutOfScope,
+			"status":                 "ok",
+			"service":                "crenel-fabric-go",
+			"proxy_addr":             s.proxy.Addr(),
+			"proxy_running":          s.proxy.running.Load(),
+			"intercept_enabled":      s.proxy.InterceptEnabled(),
+			"upstream_proxy":         s.proxy.Upstream(),
+			"history_count":          s.proxy.HistoryCount(),
+			"intercept_count":        len(s.proxy.ListIntercepts()),
+			"tools_total":            len(tools),
+			"tools_installed":        installed,
+			"ca_cert_path":           s.ca.certPath,
+			"engagement_name":        s.proxy.Scope().EngagementName,
+			"block_out_of_scope":     s.proxy.Scope().BlockOutOfScope,
+			"runtime_preferred":      rt.Preferred,
+			"egress_proxy_supported": true,
 		})
 	})
 
@@ -175,16 +178,12 @@ func (s *FabricServer) routes() http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/jobs", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ToolID string   `json:"tool_id"`
-			Target string   `json:"target"`
-			Args   []string `json:"args"`
-		}
+		var req JobOptions
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		job, err := s.tools.StartJob(req.ToolID, req.Target, req.Args, s.proxy.Scope())
+		job, err := s.tools.StartJobWithOptions(req, s.proxy.Scope())
 		if err != nil {
 			code := http.StatusBadRequest
 			if strings.Contains(err.Error(), "scope gate blocked") {
@@ -205,13 +204,16 @@ func (s *FabricServer) routes() http.Handler {
 		writeJSON(w, http.StatusOK, j)
 	})
 
-	mux.HandleFunc("POST /api/jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+	cancelHandler := func(w http.ResponseWriter, r *http.Request) {
 		if !s.tools.CancelJob(r.PathValue("id")) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "job not found"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})
+	}
+	// Support both DELETE (Stage 4 §4 contract) and POST (legacy creneld caller).
+	mux.HandleFunc("DELETE /api/jobs/{id}/cancel", cancelHandler)
+	mux.HandleFunc("POST /api/jobs/{id}/cancel", cancelHandler)
 
 	return mux
 }
@@ -231,6 +233,14 @@ func main() {
 		log.Fatalf("failed to initialize local Root CA: %v", err)
 	}
 	scope := defaultScopePolicy()
+	if scopeFile := strings.TrimSpace(os.Getenv("CRENEL_SCOPE_FILE")); scopeFile != "" {
+		if loaded, err := loadScopePolicyFromFile(scopeFile); err == nil {
+			scope = loaded
+			log.Printf("loaded scope policy from %s (engagement: %s)", scopeFile, scope.EngagementName)
+		} else {
+			log.Printf("warning: failed to load CRENEL_SCOPE_FILE=%s (%v); using default loopback scope", scopeFile, err)
+		}
+	}
 	proxy := newProxyEngine(proxyAddr, ca, scope)
 	if err := proxy.Start(); err != nil {
 		log.Printf("warning: proxy bind %s failed (%v); retrying on ephemeral loopback port", proxyAddr, err)

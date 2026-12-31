@@ -1,5 +1,15 @@
 import React from "react";
-import { X, RefreshCw, ShieldCheck, ShieldAlert, Play, Square } from "lucide-react";
+import {
+  X,
+  RefreshCw,
+  ShieldCheck,
+  ShieldAlert,
+  Play,
+  Square,
+  AlertTriangle,
+  Box,
+  Clock,
+} from "lucide-react";
 import {
   cancelJob,
   checkScope,
@@ -16,7 +26,23 @@ import {
   type ToolSpec,
 } from "../lib/s2Api";
 
+type RuntimeChoice = "auto" | "bubblewrap" | "podman" | "docker";
+type EgressPolicyChoice = "scope_only" | "none";
+
+interface ExtendedToolJob extends ToolJob {
+  runtime_used?: "bubblewrap" | "podman" | "docker" | "direct";
+  egress_policy?: EgressPolicyChoice;
+  egress_blocked_count?: number;
+  egress_blocked_hosts?: string[];
+  timed_out?: boolean;
+  truncated?: boolean;
+  timeout_sec?: number;
+  memory_mb?: number;
+  isolation_note?: string;
+}
+
 const ALL_TIERS: RiskTier[] = ["passive", "active_safe", "intrusive", "exploit_verify"];
+const RUNTIME_OPTIONS: RuntimeChoice[] = ["auto", "bubblewrap", "podman", "docker"];
 
 export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = React.useState<"scope" | "tools" | "jobs">("tools");
@@ -33,8 +59,12 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
   const [runTool, setRunTool] = React.useState<ToolSpec | null>(null);
   const [runTarget, setRunTarget] = React.useState("http://127.0.0.1:8080");
   const [runArgs, setRunArgs] = React.useState("-I http://127.0.0.1:8080");
+  const [runRuntime, setRunRuntime] = React.useState<RuntimeChoice>("auto");
+  const [runEgress, setRunEgress] = React.useState<EgressPolicyChoice>("scope_only");
+  const [runTimeoutSec, setRunTimeoutSec] = React.useState(120);
+  const [runMemoryMB, setRunMemoryMB] = React.useState(512);
 
-  const [jobs, setJobs] = React.useState<ToolJob[]>([]);
+  const [jobs, setJobs] = React.useState<ExtendedToolJob[]>([]);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [err, setErr] = React.useState<string | null>(null);
 
@@ -51,7 +81,7 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
     try {
       const [tl, jb] = await Promise.all([listTools(false), listJobs()]);
       setTools(tl.tools);
-      setJobs(jb.jobs);
+      setJobs(jb.jobs as ExtendedToolJob[]);
     } catch {
       // Fabric may be offline; scope still works via Rust crenel-scope.
     }
@@ -60,7 +90,9 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
   React.useEffect(() => {
     void loadAll();
     const id = window.setInterval(() => {
-      void listJobs().then((r) => setJobs(r.jobs)).catch(() => {});
+      void listJobs()
+        .then((r) => setJobs(r.jobs as ExtendedToolJob[]))
+        .catch(() => {});
     }, 2500);
     return () => window.clearInterval(id);
   }, [loadAll]);
@@ -94,16 +126,25 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
     setErr(null);
     try {
       const args = runArgs.trim() ? runArgs.trim().split(/\s+/) : [];
-      const job = await startJob({
+      const timeoutSec = Math.max(1, Math.min(3600, Math.round(Number(runTimeoutSec) || 120)));
+      const memoryMB = Math.max(64, Math.min(8192, Math.round(Number(runMemoryMB) || 512)));
+      const payload = {
         tool_id: runTool.id,
         target: runTarget,
         args,
         risk_tier: runTool.risk_tier,
-      });
+        runtime: runRuntime,
+        timeout_sec: timeoutSec,
+        memory_mb: memoryMB,
+        egress_policy: runEgress,
+      };
+      const job = (await startJob(payload as Parameters<typeof startJob>[0])) as ExtendedToolJob;
       setJobs((prev) => [job, ...prev]);
       setRunTool(null);
       setTab("jobs");
-      setMsg(`Started ${job.binary} (${job.id})`);
+      setMsg(
+        `Started ${job.binary} (${job.id}) via ${job.runtime_used ?? runRuntime}`
+      );
     } catch (e) {
       setErr(String(e));
     }
@@ -245,8 +286,8 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={() => void saveScope()}
-            className="rounded-lg px-3 py-1.5 font-semibold text-white"
-            style={{ backgroundColor: "var(--accent)" }}
+            className="rounded-lg px-3 py-1.5 font-semibold"
+            style={{ backgroundColor: "var(--accent)", color: "var(--bg-base)" }}
           >
             Save & Sync Scope Policy
           </button>
@@ -297,6 +338,7 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
               <option value="secrets">Secrets</option>
               <option value="cloud">Cloud</option>
               <option value="binary">Binary</option>
+              <option value="dfir">DFIR</option>
             </select>
             <label className="inline-flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
               <input type="checkbox" checked={installedOnly} onChange={(e) => setInstalledOnly(e.target.checked)} />
@@ -351,8 +393,8 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
                         const tpl = t.default_args || "";
                         setRunArgs(tpl.replace(/\{target\}/g, runTarget).replace(/\{host\}/g, host));
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-white"
-                      style={{ backgroundColor: "var(--accent)" }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[11px] font-medium"
+                      style={{ backgroundColor: "var(--accent)", color: "var(--bg-base)" }}
                     >
                       <Play className="h-3 w-3" /> Run
                     </button>
@@ -365,18 +407,76 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
           </div>
 
           {runTool && (
-            <div className="border-t p-3" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}>
-              <div className="mb-1.5 flex items-center justify-between text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            <div className="space-y-2 border-t p-3" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-elevated)" }}>
+              <div className="flex items-center justify-between text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
                 <span>Run {runTool.name} (scope-checked)</span>
-                <button type="button" onClick={() => setRunTool(null)} style={{ color: "var(--text-muted)" }}><X className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={() => setRunTool(null)} style={{ color: "var(--text-muted)" }}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
               <input
                 value={runTarget}
                 onChange={(e) => setRunTarget(e.target.value)}
                 placeholder="Authorized target URL or host"
-                className="mb-1.5 w-full rounded px-2 py-1 font-mono text-[11px] outline-none"
+                className="w-full rounded px-2 py-1 font-mono text-[11px] outline-none"
                 style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
               />
+              <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+                <label className="flex flex-col gap-0.5" style={{ color: "var(--text-muted)" }}>
+                  <span>Runtime</span>
+                  <select
+                    aria-label="Execution runtime"
+                    value={runRuntime}
+                    onChange={(e) => setRunRuntime(e.target.value as RuntimeChoice)}
+                    className="rounded px-2 py-1 font-mono text-[11px] outline-none"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                  >
+                    {RUNTIME_OPTIONS.map((rt) => (
+                      <option key={rt} value={rt}>
+                        {rt}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5" style={{ color: "var(--text-muted)" }}>
+                  <span>Egress Policy</span>
+                  <select
+                    aria-label="Egress policy"
+                    value={runEgress}
+                    onChange={(e) => setRunEgress(e.target.value as EgressPolicyChoice)}
+                    className="rounded px-2 py-1 font-mono text-[11px] outline-none"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                  >
+                    <option value="scope_only">scope_only</option>
+                    <option value="none">none (offline)</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5" style={{ color: "var(--text-muted)" }}>
+                  <span>Timeout (sec)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3600}
+                    value={runTimeoutSec}
+                    onChange={(e) => setRunTimeoutSec(Number(e.target.value))}
+                    className="rounded px-2 py-1 font-mono text-[11px] outline-none"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5" style={{ color: "var(--text-muted)" }}>
+                  <span>Memory Cap (MB)</span>
+                  <input
+                    type="number"
+                    min={64}
+                    max={8192}
+                    step={64}
+                    value={runMemoryMB}
+                    onChange={(e) => setRunMemoryMB(Number(e.target.value))}
+                    className="rounded px-2 py-1 font-mono text-[11px] outline-none"
+                    style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                  />
+                </label>
+              </div>
               <div className="flex gap-1.5">
                 <input
                   value={runArgs}
@@ -388,8 +488,8 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
                 <button
                   type="button"
                   onClick={() => void handleRun()}
-                  className="rounded px-3 py-1 text-[11px] font-semibold text-white"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="rounded px-3 py-1 text-[11px] font-semibold"
+                  style={{ backgroundColor: "var(--accent)", color: "var(--bg-base)" }}
                 >
                   Launch
                 </button>
@@ -406,43 +506,157 @@ export function SecurityToolsPanel({ onClose }: { onClose: () => void }) {
               No tool jobs launched yet.
             </div>
           )}
-          {jobs.map((j) => (
-            <div key={j.id} className="rounded-lg p-2.5" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="font-mono font-semibold" style={{ color: "var(--text-primary)" }}>
-                  {j.binary} → {j.target}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-[10px]" style={{ color: j.status === "completed" ? "var(--status-ok)" : j.status === "running" ? "var(--accent)" : "var(--status-err)" }}>
-                    {j.status}
+          {jobs.map((j) => {
+            const blockedCount = j.egress_blocked_count ?? 0;
+            const blockedHosts = j.egress_blocked_hosts ?? [];
+            const isDirect = j.runtime_used === "direct";
+            return (
+              <div key={j.id} className="rounded-lg p-2.5" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="min-w-0 truncate font-mono font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {j.binary} → {j.target}
                   </span>
-                  {j.status !== "running" && j.output && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void ingestJobOutput(j.id)
-                          .then((r) => setMsg(`Parsed ${r.format}: ${r.created} new, ${r.deduplicated} dup`))
-                          .catch((e) => setErr(String(e)))
-                      }
-                      className="rounded px-1.5 py-0.5 text-[10px]"
-                      style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
-                      title="Auto-parse output into Findings DB"
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className="font-mono text-[10px]"
+                      style={{
+                        color:
+                          j.status === "completed"
+                            ? "var(--status-ok)"
+                            : j.status === "running"
+                              ? "var(--accent)"
+                              : "var(--status-err)",
+                      }}
                     >
-                      → Findings
-                    </button>
+                      {j.status}
+                    </span>
+                    {j.status !== "running" && j.output && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void ingestJobOutput(j.id)
+                            .then((r) => setMsg(`Parsed ${r.format}: ${r.created} new, ${r.deduplicated} dup`))
+                            .catch((e) => setErr(String(e)))
+                        }
+                        className="rounded px-1.5 py-0.5 text-[10px]"
+                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--text-primary)", border: "1px solid var(--border-subtle)" }}
+                        title="Auto-parse output into Findings DB"
+                      >
+                        → Findings
+                      </button>
+                    )}
+                    {j.status === "running" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void cancelJob(j.id)
+                            .then(() => setMsg(`Cancelled job ${j.id}`))
+                            .catch((e) => setErr(String(e)))
+                        }
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{ color: "var(--status-err)", border: "1px solid var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}
+                        title="Cancel job"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+                  {j.runtime_used && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        border: "1px solid var(--border-subtle)",
+                        color: isDirect ? "var(--status-warn)" : "var(--text-secondary)",
+                      }}
+                    >
+                      <Box className="h-2.5 w-2.5" />
+                      {j.runtime_used}
+                    </span>
                   )}
-                  {j.status === "running" && (
-                    <button type="button" onClick={() => void cancelJob(j.id)} className="rounded p-0.5" style={{ color: "var(--status-err)" }} title="Cancel job">
-                      <Square className="h-3 w-3 fill-current" />
-                    </button>
+                  {j.egress_policy && (
+                    <span
+                      className="rounded px-1.5 py-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        border: "1px solid var(--border-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      egress:{j.egress_policy}
+                    </span>
+                  )}
+                  {j.timed_out && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        border: "1px solid var(--status-err)",
+                        color: "var(--status-err)",
+                      }}
+                    >
+                      <Clock className="h-2.5 w-2.5" />
+                      TIMEOUT
+                    </span>
+                  )}
+                  {j.truncated && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        border: "1px solid var(--status-warn)",
+                        color: "var(--status-warn)",
+                      }}
+                    >
+                      <AlertTriangle className="h-2.5 w-2.5" />
+                      TRUNCATED (4MiB)
+                    </span>
                   )}
                 </div>
+
+                {j.isolation_note && (
+                  <p className="mt-1 text-[10px]" style={{ color: "var(--status-warn)" }}>
+                    {j.isolation_note}
+                  </p>
+                )}
+
+                {blockedCount > 0 && (
+                  <div
+                    className="mt-1.5 rounded p-2 text-[10.5px]"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      border: "1px solid var(--status-err)",
+                      color: "var(--status-err)",
+                    }}
+                  >
+                    <div className="flex items-center gap-1 font-semibold">
+                      <ShieldAlert className="h-3 w-3 shrink-0" />
+                      <span>
+                        Blocked out-of-scope egress ({blockedCount} attempt{blockedCount === 1 ? "" : "s"})
+                      </span>
+                    </div>
+                    {blockedHosts.length > 0 && (
+                      <ul className="mt-1 max-h-20 space-y-0.5 overflow-y-auto font-mono text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                        {blockedHosts.map((host) => (
+                          <li key={host} className="truncate">
+                            • {host}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+
+                <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded p-2 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-secondary)" }}>
+                  {j.output || (j.status === "running" ? "Running..." : "(no output)")}
+                </pre>
               </div>
-              <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded p-2 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-secondary)" }}>
-                {j.output || (j.status === "running" ? "Running..." : "(no output)")}
-              </pre>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>
