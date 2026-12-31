@@ -31,6 +31,46 @@ fn find_companion(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn resolve_csrf_token_path() -> PathBuf {
+    if let Ok(run) = std::env::var("XDG_RUNTIME_DIR") {
+        if !run.trim().is_empty() {
+            return PathBuf::from(run).join("crenel").join("creneld.token");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("crenel")
+        .join("run")
+        .join("creneld.token")
+}
+
+#[tauri::command]
+fn get_csrf_token() -> Result<String, String> {
+    let path = resolve_csrf_token_path();
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| format!("CSRF token unavailable at {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "refusing insecure CSRF token permissions ({mode:o}) on {}",
+                path.display()
+            ));
+        }
+    }
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read CSRF token: {e}"))?;
+    let token = raw.trim().to_string();
+    if token.is_empty() {
+        return Err("CSRF token file is empty".into());
+    }
+    Ok(token)
+}
+
 #[tauri::command]
 fn health_check() -> serde_json::Value {
     let bwrap = Command::new("which")
@@ -88,7 +128,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![health_check])
+        .invoke_handler(tauri::generate_handler![health_check, get_csrf_token])
         .build(tauri::generate_context!())
         .expect("error while building Crenel desktop application");
 
