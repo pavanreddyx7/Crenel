@@ -62,6 +62,33 @@ export interface McpServerConfig {
   enabled: boolean;
 }
 
+export interface McpToolSchema {
+  server: string;
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  source: string;
+}
+
+export interface McpServerStatus {
+  name: string;
+  transport: string;
+  target: string;
+  enabled: boolean;
+  connected: boolean;
+  tool_count: number;
+  tools: McpToolSchema[];
+  last_error?: string | null;
+}
+
+async function ensureOk<T>(r: Response): Promise<T> {
+  if (!r.ok) {
+    const txt = await r.text().catch(() => "");
+    throw new Error(txt || `HTTP ${r.status}`);
+  }
+  return r.json() as Promise<T>;
+}
+
 export interface HookDef {
   event: string;
   command: string;
@@ -99,72 +126,100 @@ export interface Automation {
 
 export async function listSubagents(): Promise<SubagentRecord[]> {
   const r = await fetch(`${DAEMON_URL}/api/subagents`, { cache: "no-store" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function spawnSubagent(input: { role: string; prompt: string; model: string; workspace_mode: string }): Promise<SubagentRecord> {
   const r = await fetch(`${DAEMON_URL}/api/subagents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  return r.json();
+  return ensureOk(r);
+}
+export async function stopSubagent(id: string): Promise<void> {
+  const r = await fetch(`${DAEMON_URL}/api/subagents/${id}/stop`, { method: "POST" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
 }
 export async function deleteSubagent(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/subagents/${id}`, { method: "DELETE" });
+  const r = await fetch(`${DAEMON_URL}/api/subagents/${id}`, { method: "DELETE" });
+  if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}`);
 }
 
 export async function listTasks(): Promise<BackgroundTask[]> {
   const r = await fetch(`${DAEMON_URL}/api/tasks`, { cache: "no-store" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function spawnTask(input: { label: string; command: string; cwd: string }): Promise<BackgroundTask> {
   const r = await fetch(`${DAEMON_URL}/api/tasks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  return r.json();
+  return ensureOk(r);
 }
 export async function killTask(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/tasks/${id}/kill`, { method: "POST" });
+  const r = await fetch(`${DAEMON_URL}/api/tasks/${id}/kill`, { method: "POST" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
 }
 
 export async function getCustomizations(root: string): Promise<CustomizationsSnapshot> {
   const r = await fetch(`${DAEMON_URL}/api/customizations?root=${encodeURIComponent(root)}`, { cache: "no-store" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function togglePlugin(id: string, enabled: boolean): Promise<PluginEntry[]> {
   const r = await fetch(`${DAEMON_URL}/api/customizations/plugins/toggle`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, enabled }) });
-  return r.json();
+  return ensureOk(r);
 }
 export async function addMcp(input: { name: string; transport: string; target: string }): Promise<McpServerConfig[]> {
   const r = await fetch(`${DAEMON_URL}/api/customizations/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  return r.json();
+  return ensureOk(r);
 }
 export async function deleteMcp(name: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/customizations/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+  const r = await fetch(`${DAEMON_URL}/api/customizations/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+}
+export async function getMcpStatus(): Promise<McpServerStatus[]> {
+  const r = await fetch(`${DAEMON_URL}/api/customizations/mcp/status`, { cache: "no-store" });
+  return ensureOk(r);
+}
+export async function connectMcp(name: string): Promise<McpServerStatus> {
+  const r = await fetch(`${DAEMON_URL}/api/customizations/mcp/${encodeURIComponent(name)}/connect`, { method: "POST" });
+  return ensureOk(r);
+}
+export async function disconnectMcp(name: string): Promise<void> {
+  const r = await fetch(`${DAEMON_URL}/api/customizations/mcp/${encodeURIComponent(name)}/disconnect`, { method: "POST" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+}
+export async function callMcpTool(server: string, tool_name: string, args: Record<string, unknown>): Promise<{ server: string; tool_name: string; output: string }> {
+  const r = await fetch(`${DAEMON_URL}/api/customizations/mcp/${encodeURIComponent(server)}/call`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tool_name, arguments: args }),
+  });
+  return ensureOk(r);
 }
 export async function addCustomAgent(input: { name: string; role: string; model_hint: string; system_prompt: string }): Promise<CustomAgentDef[]> {
   const r = await fetch(`${DAEMON_URL}/api/customizations/agents`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  return r.json();
+  return ensureOk(r);
 }
 export async function deleteCustomAgent(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/customizations/agents/${id}`, { method: "DELETE" });
+  const r = await fetch(`${DAEMON_URL}/api/customizations/agents/${id}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
 }
 export async function createSkill(input: { root: string; name: string; description: string; instructions: string }): Promise<DiscoveredSkill> {
   const r = await fetch(`${DAEMON_URL}/api/customizations/skills`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  return r.json();
+  return ensureOk(r);
 }
 
 export async function listAutomations(): Promise<Automation[]> {
   const r = await fetch(`${DAEMON_URL}/api/automations`, { cache: "no-store" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function createAutomation(input: { display_name: string; cron_expr: string; prompt: string; reuse_conv: boolean }): Promise<Automation> {
   const r = await fetch(`${DAEMON_URL}/api/automations`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
+  return ensureOk(r);
 }
 export async function setAutomationEnabled(id: string, enabled: boolean): Promise<Automation> {
   const r = await fetch(`${DAEMON_URL}/api/automations/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function testRunAutomation(id: string): Promise<Automation> {
   const r = await fetch(`${DAEMON_URL}/api/automations/${id}/run`, { method: "POST" });
-  return r.json();
+  return ensureOk(r);
 }
 export async function deleteAutomation(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/automations/${id}`, { method: "DELETE" });
+  const r = await fetch(`${DAEMON_URL}/api/automations/${id}`, { method: "DELETE" });
+  if (!r.ok && r.status !== 204) throw new Error(`HTTP ${r.status}`);
 }

@@ -3,13 +3,17 @@ import { X, Plus, Trash2, Play, Square, RefreshCw, Bot, Clock, Puzzle } from "lu
 import {
   addCustomAgent,
   addMcp,
+  callMcpTool,
+  connectMcp,
   createAutomation,
   createSkill,
   deleteAutomation,
   deleteCustomAgent,
   deleteMcp,
   deleteSubagent,
+  disconnectMcp,
   getCustomizations,
+  getMcpStatus,
   killTask,
   listAutomations,
   listSubagents,
@@ -17,11 +21,13 @@ import {
   setAutomationEnabled,
   spawnSubagent,
   spawnTask,
+  stopSubagent,
   testRunAutomation,
   togglePlugin,
   type Automation,
   type BackgroundTask,
   type CustomizationsSnapshot,
+  type McpServerStatus,
   type SubagentRecord,
 } from "../lib/l4Api";
 
@@ -39,11 +45,19 @@ export function PluginsDrawer({
   const [mcpName, setMcpName] = React.useState("");
   const [mcpTarget, setMcpTarget] = React.useState("");
   const [mcpTransport, setMcpTransport] = React.useState("stdio");
+  const [mcpStatuses, setMcpStatuses] = React.useState<McpServerStatus[]>([]);
+  const [mcpBusy, setMcpBusy] = React.useState<string | null>(null);
+  const [mcpTestOut, setMcpTestOut] = React.useState<string>("");
   const [agName, setAgName] = React.useState("");
   const [agRole, setAgRole] = React.useState("");
 
   const refresh = React.useCallback(async () => {
-    setData(await getCustomizations(root));
+    const [cust, mcp] = await Promise.all([
+      getCustomizations(root),
+      getMcpStatus().catch(() => [] as McpServerStatus[]),
+    ]);
+    setData(cust);
+    setMcpStatuses(mcp);
   }, [root]);
 
   React.useEffect(() => {
@@ -185,22 +199,101 @@ export function PluginsDrawer({
             </div>
           </div>
         ) : tab === "mcp" ? (
-          <div className="space-y-2">
-            {data.mcp_servers.map((m) => (
-              <div key={m.name} className="flex items-center justify-between rounded-xl p-3" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}>
-                <div className="min-w-0">
-                  <div className="font-mono font-semibold">{m.name} <span className="text-[10px] uppercase" style={{ color: "var(--accent)" }}>{m.transport}</span></div>
-                  <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>{m.target}</div>
+          <div className="space-y-2.5">
+            {data.mcp_servers.map((m) => {
+              const st = mcpStatuses.find((s) => s.name === m.name);
+              const connected = Boolean(st?.connected);
+              return (
+                <div key={m.name} className="space-y-2 rounded-xl p-3" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)" }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-mono font-semibold">
+                        <span>{m.name}</span>
+                        <span className="text-[10px] uppercase" style={{ color: "var(--accent)" }}>{m.transport}</span>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[9.5px]"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            color: connected ? "var(--status-ok)" : "var(--text-muted)",
+                          }}
+                        >
+                          {connected ? `Connected · ${st?.tool_count ?? 0} tools` : "Offline"}
+                        </span>
+                      </div>
+                      <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>{m.target}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={mcpBusy === m.name}
+                        onClick={() => {
+                          setMcpBusy(m.name);
+                          const p = connected ? disconnectMcp(m.name) : connectMcp(m.name);
+                          void p
+                            .catch((e) => setMcpTestOut(`MCP error (${m.name}): ${String(e)}`))
+                            .finally(() => {
+                              setMcpBusy(null);
+                              void refresh();
+                            });
+                        }}
+                        className="rounded px-2 py-0.5 text-[10.5px] font-medium disabled:opacity-40"
+                        style={{
+                          backgroundColor: connected ? "var(--bg-elevated)" : "var(--accent)",
+                          color: connected ? "var(--text-secondary)" : "var(--bg-base)",
+                        }}
+                      >
+                        {mcpBusy === m.name ? "…" : connected ? "Disconnect" : "Connect"}
+                      </button>
+                      <button type="button" onClick={() => void deleteMcp(m.name).then(refresh)} style={{ color: "var(--status-err)" }}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {st?.last_error && (
+                    <div className="rounded p-1.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", color: "var(--status-err)" }}>
+                      {st.last_error}
+                    </div>
+                  )}
+                  {connected && st && st.tools.length > 0 && (
+                    <div className="space-y-1">
+                      {st.tools.map((t) => (
+                        <div key={t.name} className="flex items-center justify-between gap-2 rounded p-1.5" style={{ backgroundColor: "var(--bg-elevated)" }}>
+                          <div className="min-w-0">
+                            <div className="truncate font-mono text-[10.5px] font-semibold" style={{ color: "var(--accent)" }}>
+                              {t.name} <span style={{ color: "var(--text-muted)" }}>({t.source})</span>
+                            </div>
+                            <div className="truncate text-[10px]" style={{ color: "var(--text-secondary)" }}>{t.description}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMcpTestOut(`Calling ${m.name}.${t.name}…`);
+                              void callMcpTool(m.name, t.name, {})
+                                .then((r) => setMcpTestOut(r.output))
+                                .catch((e) => setMcpTestOut(`Test failed: ${String(e)}`));
+                            }}
+                            className="shrink-0 rounded px-1.5 py-0.5 text-[10px]"
+                            style={{ border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
+                          >
+                            Test
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <button type="button" onClick={() => void deleteMcp(m.name).then(refresh)} style={{ color: "var(--status-err)" }}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
+            {mcpTestOut && (
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded p-2 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-surface)", border: "1px solid var(--border-subtle)", color: "var(--text-secondary)" }}>
+                {mcpTestOut}
+              </pre>
+            )}
             <div className="flex gap-1.5">
               <input value={mcpName} onChange={(e) => setMcpName(e.target.value)} placeholder="server-name" className="w-28 rounded px-2 py-1.5 text-[11.5px] outline-none" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }} />
               <select value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value)} className="rounded px-1.5 text-[11px]" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
                 <option value="stdio">stdio</option>
+                <option value="streamable-http">streamable-http</option>
                 <option value="http">http</option>
               </select>
               <input value={mcpTarget} onChange={(e) => setMcpTarget(e.target.value)} placeholder="npx ... or https://..." className="flex-1 rounded px-2 py-1.5 font-mono text-[11px] outline-none" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }} />
@@ -293,7 +386,11 @@ export function SubagentsPanel({ onClose, onChanged }: { onClose: () => void; on
             <div className="flex items-center justify-between">
               <span className="font-semibold">{s.role}</span>
               <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px]" style={{ color: s.status === "running" ? "var(--status-ok)" : "var(--text-muted)" }}>{s.status}</span>
                 <span className="font-mono text-[10px]" style={{ color: "var(--accent)" }}>{s.workspace_mode}</span>
+                {s.status === "running" && (
+                  <button type="button" onClick={() => void stopSubagent(s.id).then(refresh)} title="Stop subagent" style={{ color: "var(--status-warn)" }}><Square className="h-3 w-3" /></button>
+                )}
                 <button type="button" onClick={() => void deleteSubagent(s.id).then(refresh)} style={{ color: "var(--status-err)" }}><Trash2 className="h-3 w-3" /></button>
               </div>
             </div>
