@@ -1,0 +1,3 @@
+# Never leak secrets, DBs, or build artifacts into container build contexts.
+*
+!*.Containerfile

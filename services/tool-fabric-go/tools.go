@@ -10,7 +10,18 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+)
+
+const (
+	defaultJobTimeoutSec = 120
+	maxJobTimeoutSec     = 3600
+	defaultJobMemoryMB   = 512
+	minJobMemoryMB       = 64
+	maxJobMemoryMB       = 8192
+	maxJobOutputBytes    = 4 * 1024 * 1024 // 4 MiB hard cap
+	jobKillGracePeriod   = 2 * time.Second
 )
 
 type ToolSpec struct {
@@ -147,19 +158,43 @@ func firstNonEmptyLine(s string) string {
 	return ""
 }
 
+// JobOptions matches the Stage 4 §3.3 container job execution contract.
+type JobOptions struct {
+	ToolID       string   `json:"tool_id"`
+	Target       string   `json:"target"`
+	Args         []string `json:"args"`
+	Runtime      string   `json:"runtime,omitempty"`       // auto | bubblewrap | podman | docker
+	TimeoutSec   int      `json:"timeout_sec,omitempty"`   // default 120, clamped 1..3600
+	MemoryMB     int      `json:"memory_mb,omitempty"`     // default 512, clamped 64..8192
+	EgressPolicy string   `json:"egress_policy,omitempty"` // scope_only | none
+	WorkspaceRO  string   `json:"workspace_ro,omitempty"`  // optional explicit read-only bind
+}
+
 type ToolJob struct {
-	ID         string `json:"id"`
-	ToolID     string `json:"tool_id"`
-	Binary     string `json:"binary"`
-	Target     string `json:"target"`
-	Args       []string `json:"args"`
-	RiskTier   string `json:"risk_tier"`
-	Status     string `json:"status"` // running | completed | failed | cancelled | blocked
-	StartedAt  string `json:"started_at"`
-	FinishedAt string `json:"finished_at,omitempty"`
-	ExitCode   int    `json:"exit_code"`
-	Output     string `json:"output"`
-	cancel     context.CancelFunc
+	ID                 string   `json:"id"`
+	ToolID             string   `json:"tool_id"`
+	Binary             string   `json:"binary"`
+	Target             string   `json:"target"`
+	Args               []string `json:"args"`
+	RiskTier           string   `json:"risk_tier"`
+	Status             string   `json:"status"` // running | completed | failed | cancelled | blocked
+	StartedAt          string   `json:"started_at"`
+	FinishedAt         string   `json:"finished_at,omitempty"`
+	ExitCode           int      `json:"exit_code"`
+	Output             string   `json:"output"`
+	RuntimeUsed        string   `json:"runtime_used"`
+	EgressPolicy       string   `json:"egress_policy"`
+	EgressBlockedCount int      `json:"egress_blocked_count"`
+	EgressBlockedHosts []string `json:"egress_blocked_hosts"`
+	TimedOut           bool     `json:"timed_out"`
+	Truncated          bool     `json:"truncated"`
+	TimeoutSec         int      `json:"timeout_sec"`
+	MemoryMB           int      `json:"memory_mb"`
+	IsolationNote      string   `json:"isolation_note,omitempty"`
+
+	cancel        context.CancelFunc
+	egressProxy   *EgressProxy
+	userCancelled atomic.Bool
 }
 
 type ToolRunner struct {
@@ -207,32 +242,121 @@ func (tr *ToolRunner) ListTools() []ToolSpec {
 }
 
 func (tr *ToolRunner) StartJob(toolID, target string, args []string, scope ScopePolicy) (*ToolJob, error) {
+	return tr.StartJobWithOptions(JobOptions{
+		ToolID: toolID,
+		Target: target,
+		Args:   args,
+	}, scope)
+}
+
+func sanitizeJobOptions(opts JobOptions) (runtimeMode string, timeoutSec int, memoryMB int, egressPolicy string, err error) {
+	runtimeMode, err = normalizeRuntimeMode(opts.Runtime)
+	if err != nil {
+		return "", 0, 0, "", err
+	}
+	egressPolicy, err = normalizeEgressPolicy(opts.EgressPolicy)
+	if err != nil {
+		return "", 0, 0, "", err
+	}
+	timeoutSec = opts.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = defaultJobTimeoutSec
+	} else if timeoutSec > maxJobTimeoutSec {
+		timeoutSec = maxJobTimeoutSec
+	}
+	memoryMB = opts.MemoryMB
+	if memoryMB <= 0 {
+		memoryMB = defaultJobMemoryMB
+	} else if memoryMB < minJobMemoryMB {
+		memoryMB = minJobMemoryMB
+	} else if memoryMB > maxJobMemoryMB {
+		memoryMB = maxJobMemoryMB
+	}
+	return runtimeMode, timeoutSec, memoryMB, egressPolicy, nil
+}
+
+func (tr *ToolRunner) StartJobWithOptions(opts JobOptions, scope ScopePolicy) (*ToolJob, error) {
+	runtimeMode, timeoutSec, memoryMB, egressPolicy, err := sanitizeJobOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	tr.mu.RLock()
-	spec, ok := tr.tools[toolID]
+	spec, ok := tr.tools[opts.ToolID]
 	tr.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("unknown tool_id: %s", toolID)
+		return nil, fmt.Errorf("unknown tool_id: %s", opts.ToolID)
 	}
-	if !spec.Installed {
-		return nil, fmt.Errorf("tool '%s' is not installed on PATH", spec.Binary)
-	}
-	dec := scope.CheckTarget(target, spec.RiskTier)
+
+	dec := scope.CheckTarget(opts.Target, spec.RiskTier)
 	if !dec.Allowed {
 		return nil, fmt.Errorf("scope gate blocked %s: %s", spec.ID, dec.Reason)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	rtStatus := detectRuntimes()
+	runtimeUsed, isolationNote := resolveRuntime(runtimeMode, rtStatus)
+	if (runtimeUsed == RuntimeBubblewrap || runtimeUsed == RuntimeDirect) && !spec.Installed {
+		return nil, fmt.Errorf("tool '%s' is not installed on PATH", spec.Binary)
+	}
+
+	return tr.launchJob(spec, opts.Target, opts.Args, opts.WorkspaceRO, scope, runtimeUsed, isolationNote, timeoutSec, memoryMB, egressPolicy)
+}
+
+func (tr *ToolRunner) launchJob(
+	spec ToolSpec,
+	target string,
+	args []string,
+	workspaceRO string,
+	scope ScopePolicy,
+	runtimeUsed string,
+	isolationNote string,
+	timeoutSec int,
+	memoryMB int,
+	egressPolicy string,
+) (*ToolJob, error) {
 	id := fmt.Sprintf("job-%d", tr.nextSeq.Add(1))
+	containerName := ""
+	if runtimeUsed == RuntimePodman || runtimeUsed == RuntimeDocker {
+		containerName = "crenel-" + id
+	}
+
+	var egressProxy *EgressProxy
+	proxyURL := ""
+	if egressPolicy == EgressPolicyScopeOnly {
+		bindAddr := "127.0.0.1:0"
+		if v := strings.TrimSpace(os.Getenv("CRENEL_EGRESS_BIND")); v != "" && (runtimeUsed == RuntimePodman || runtimeUsed == RuntimeDocker) {
+			bindAddr = v
+		}
+		ep := newEgressProxy(bindAddr, scope, nil)
+		if err := ep.Start(); err != nil {
+			return nil, fmt.Errorf("failed to start scope egress proxy: %w", err)
+		}
+		egressProxy = ep
+		if runtimeUsed == RuntimePodman || runtimeUsed == RuntimeDocker {
+			proxyURL = containerProxyURL(runtimeUsed, ep.Addr())
+		} else {
+			proxyURL = ep.URL()
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	job := &ToolJob{
-		ID:        id,
-		ToolID:    spec.ID,
-		Binary:    spec.Binary,
-		Target:    target,
-		Args:      args,
-		RiskTier:  spec.RiskTier,
-		Status:    "running",
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-		cancel:    cancel,
+		ID:                 id,
+		ToolID:             spec.ID,
+		Binary:             spec.Binary,
+		Target:             target,
+		Args:               args,
+		RiskTier:           spec.RiskTier,
+		Status:             "running",
+		StartedAt:          time.Now().UTC().Format(time.RFC3339),
+		RuntimeUsed:        runtimeUsed,
+		EgressPolicy:       egressPolicy,
+		EgressBlockedHosts: []string{},
+		TimeoutSec:         timeoutSec,
+		MemoryMB:           memoryMB,
+		IsolationNote:      isolationNote,
+		cancel:             cancel,
+		egressProxy:        egressProxy,
 	}
 
 	tr.mu.Lock()
@@ -242,23 +366,107 @@ func (tr *ToolRunner) StartJob(toolID, target string, args []string, scope Scope
 
 	go func() {
 		defer cancel()
+		var onceKill sync.Once
+		triggerContainerKill := func() {
+			if containerName != "" {
+				onceKill.Do(func() {
+					go killContainer(runtimeUsed, containerName)
+				})
+			}
+		}
+		defer func() {
+			if egressProxy != nil {
+				count, hosts := egressProxy.Stats()
+				tr.mu.Lock()
+				job.EgressBlockedCount = count
+				job.EgressBlockedHosts = hosts
+				job.egressProxy = nil
+				tr.mu.Unlock()
+				egressProxy.Close()
+			}
+		}()
+
+		var execBin string
+		var execArgs []string
+		switch runtimeUsed {
+		case RuntimePodman, RuntimeDocker:
+			execBin = runtimeUsed
+			execArgs = buildContainerArgs(ContainerConfig{
+				Runtime:       runtimeUsed,
+				ContainerName: containerName,
+				Image:         toolPackImage(spec.Category),
+				Binary:        spec.Binary,
+				Args:          args,
+				MemoryMB:      memoryMB,
+				CPUs:          defaultCPUs,
+				PidsLimit:     defaultPidsLimit,
+				TmpfsSizeMB:   defaultTmpfsSizeMB,
+				EgressPolicy:  egressPolicy,
+				ProxyURL:      proxyURL,
+				WorkspaceRO:   workspaceRO,
+			})
+		case RuntimeBubblewrap:
+			execBin = "bwrap"
+			execArgs = buildBubblewrapArgs(spec.Path, args, egressPolicy)
+		default:
+			execBin = spec.Path
+			execArgs = args
+		}
+
 		// Direct exec without shell interpolation prevents command injection.
-		cmd := exec.CommandContext(ctx, spec.Path, args...)
+		cmd := exec.CommandContext(ctx, execBin, execArgs...)
 		cmd.Stdin = nil
-		cmd.WaitDelay = 1 * time.Second
+		cmd.WaitDelay = jobKillGracePeriod
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			triggerContainerKill()
+			if cmd.Process != nil {
+				// Graceful SIGTERM to the entire process group; WaitDelay escalates to SIGKILL.
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			}
+			return nil
+		}
+
+		if egressPolicy == EgressPolicyScopeOnly && proxyURL != "" && (runtimeUsed == RuntimeBubblewrap || runtimeUsed == RuntimeDirect) {
+			cmd.Env = append(os.Environ(),
+				"HTTP_PROXY="+proxyURL,
+				"HTTPS_PROXY="+proxyURL,
+				"http_proxy="+proxyURL,
+				"https_proxy="+proxyURL,
+				"NO_PROXY=",
+				"no_proxy=",
+			)
+		}
+
 		var buf safeBuffer
 		cmd.Stdout = &buf
 		cmd.Stderr = &buf
 		err := cmd.Run()
 
+		// Capture final egress stats before closing proxy in defer.
+		var blockedCount int
+		blockedHosts := []string{}
+		if egressProxy != nil {
+			blockedCount, blockedHosts = egressProxy.Stats()
+		}
+
 		tr.mu.Lock()
 		defer tr.mu.Unlock()
 		job.Output = buf.String()
+		job.Truncated = buf.Truncated()
+		job.EgressBlockedCount = blockedCount
+		job.EgressBlockedHosts = blockedHosts
 		job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-		if ctx.Err() == context.Canceled {
+
+		switch {
+		case job.userCancelled.Load():
 			job.Status = "cancelled"
 			job.ExitCode = -1
-		} else if err != nil {
+		case ctx.Err() == context.DeadlineExceeded:
+			job.Status = "failed"
+			job.TimedOut = true
+			job.ExitCode = 124
+		case err != nil:
 			job.Status = "failed"
 			if cmd.ProcessState != nil {
 				job.ExitCode = cmd.ProcessState.ExitCode()
@@ -268,7 +476,7 @@ func (tr *ToolRunner) StartJob(toolID, target string, args []string, scope Scope
 			if job.Output == "" {
 				job.Output = err.Error()
 			}
-		} else {
+		default:
 			job.Status = "completed"
 			job.ExitCode = 0
 		}
@@ -304,30 +512,73 @@ func (tr *ToolRunner) CancelJob(id string) bool {
 	if !ok || j.cancel == nil {
 		return false
 	}
+	j.userCancelled.Store(true)
 	j.cancel()
 	return true
 }
 
 func (tr *ToolRunner) snapshot(j *ToolJob) *ToolJob {
-	c := *j
-	c.cancel = nil
-	return &c
+	blockedCount := j.EgressBlockedCount
+	var blockedHosts []string
+	if j.egressProxy != nil {
+		blockedCount, blockedHosts = j.egressProxy.Stats()
+	} else if len(j.EgressBlockedHosts) > 0 {
+		blockedHosts = make([]string, len(j.EgressBlockedHosts))
+		copy(blockedHosts, j.EgressBlockedHosts)
+	} else {
+		blockedHosts = []string{}
+	}
+
+	var argsCopy []string
+	if len(j.Args) > 0 {
+		argsCopy = make([]string, len(j.Args))
+		copy(argsCopy, j.Args)
+	}
+
+	return &ToolJob{
+		ID:                 j.ID,
+		ToolID:             j.ToolID,
+		Binary:             j.Binary,
+		Target:             j.Target,
+		Args:               argsCopy,
+		RiskTier:           j.RiskTier,
+		Status:             j.Status,
+		StartedAt:          j.StartedAt,
+		FinishedAt:         j.FinishedAt,
+		ExitCode:           j.ExitCode,
+		Output:             j.Output,
+		RuntimeUsed:        j.RuntimeUsed,
+		EgressPolicy:       j.EgressPolicy,
+		EgressBlockedCount: blockedCount,
+		EgressBlockedHosts: blockedHosts,
+		TimedOut:           j.TimedOut,
+		Truncated:          j.Truncated,
+		TimeoutSec:         j.TimeoutSec,
+		MemoryMB:           j.MemoryMB,
+		IsolationNote:      j.IsolationNote,
+	}
 }
 
 type safeBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	truncated bool
 }
 
 func (s *safeBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	const maxLog = 128 * 1024
-	if s.buf.Len() >= maxLog {
+	if s.buf.Len() >= maxJobOutputBytes {
+		if len(p) > 0 {
+			s.truncated = true
+		}
 		return len(p), nil
 	}
-	if s.buf.Len()+len(p) > maxLog {
-		p = p[:maxLog-s.buf.Len()]
+	remaining := maxJobOutputBytes - s.buf.Len()
+	if len(p) > remaining {
+		s.truncated = true
+		_, _ = s.buf.Write(p[:remaining])
+		return len(p), nil
 	}
 	return s.buf.Write(p)
 }
@@ -336,4 +587,10 @@ func (s *safeBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.String()
+}
+
+func (s *safeBuffer) Truncated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.truncated
 }
