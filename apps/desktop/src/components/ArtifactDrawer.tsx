@@ -3,6 +3,34 @@ import { X, Download, CheckCircle2, Trash2, Search, Play } from "lucide-react";
 import type { ArtifactRecord } from "../lib/api";
 import { MarkdownView } from "./MarkdownView";
 
+export const ARTIFACT_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
+
+function escapeHtmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Wraps untrusted HTML artifact markup with a strict Content-Security-Policy
+ * blocking network egress, framing, forms, plugins, and base-URI hijacking.
+ * Used alongside `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`
+ * (deliberately omitting `allow-same-origin`, `allow-top-navigation`, `allow-popups`, and `allow-forms`).
+ */
+export function wrapSandboxedHtml(rawHtml: string): string {
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
+  const referrerTag = `<meta name="referrer" content="no-referrer">`;
+  const injected = `${cspTag}\n${referrerTag}`;
+  if (/<head[\s>]/i.test(rawHtml)) {
+    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>\n${injected}`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">\n${injected}\n</head><body>${rawHtml}</body></html>`;
+}
+
 export function ArtifactDrawer({
   artifact,
   onClose,
@@ -92,7 +120,9 @@ export function ArtifactDrawer({
               exportFile(
                 "html",
                 "text/html",
-                `<!doctype html><html><head><meta charset="utf-8"><title>${artifact.title}</title></head><body style="font-family:system-ui;max-width:860px;margin:2rem auto;padding:0 1rem"><pre style="white-space:pre-wrap">${artifact.content.replace(/</g, "&lt;")}</pre></body></html>`
+                wrapSandboxedHtml(
+                  `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(artifact.title)}</title></head><body style="font-family:system-ui;max-width:860px;margin:2rem auto;padding:0 1rem"><pre style="white-space:pre-wrap">${escapeHtmlText(artifact.content)}</pre></body></html>`
+                )
               )
             }
             className="rounded px-1.5 py-1 text-[10px] font-semibold"
@@ -146,7 +176,8 @@ export function ArtifactDrawer({
           <iframe
             title={artifact.title}
             sandbox="allow-scripts"
-            srcDoc={artifact.content}
+            referrerPolicy="no-referrer"
+            srcDoc={wrapSandboxedHtml(artifact.content)}
             className="h-full min-h-[420px] w-full rounded-xl"
             style={{ border: "1px solid var(--border-subtle)" }}
           />

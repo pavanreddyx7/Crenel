@@ -153,23 +153,79 @@ export interface TranscriptEntry {
   truncated?: boolean;
 }
 
+export interface EngagementInfo {
+  id: string;
+  name: string;
+  description: string;
+  db_path: string;
+  evidence_dir: string;
+  scope_path: string;
+  created_at: number;
+  active: boolean;
+}
+
 export const DAEMON_URL =
   import.meta.env.VITE_CRENEL_DAEMON_URL ?? "http://127.0.0.1:47821";
 
+let cachedCsrfToken: string | null = null;
+let csrfPromise: Promise<string | null> | null = null;
+
+export async function initCsrfToken(): Promise<string | null> {
+  if (cachedCsrfToken) return cachedCsrfToken;
+  if (csrfPromise) return csrfPromise;
+  csrfPromise = (async () => {
+    try {
+      const tauriInvoke = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+        }
+      ).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInvoke === "function") {
+        const tok = await tauriInvoke("get_csrf_token");
+        if (typeof tok === "string" && tok.trim()) {
+          cachedCsrfToken = tok.trim();
+          return cachedCsrfToken;
+        }
+      }
+    } catch {
+      // Browser dev fallback (no Tauri IPC available)
+    }
+    return null;
+  })();
+  return csrfPromise;
+}
+
+/**
+ * Shared daemon fetch helper. Automatically attaches `x-crenel-csrf-token`
+ * on mutating HTTP requests when running inside the Tauri desktop shell.
+ */
+export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isMutating = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  const headers = new Headers(init?.headers ?? {});
+  if (isMutating) {
+    const tok = await initCsrfToken();
+    if (tok && !headers.has("x-crenel-csrf-token")) {
+      headers.set("x-crenel-csrf-token", tok);
+    }
+  }
+  return fetch(input, { ...init, headers });
+}
+
 export async function getHealth(): Promise<HealthStatus> {
-  const r = await fetch(`${DAEMON_URL}/api/health`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/health`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  const r = await fetch(`${DAEMON_URL}/api/settings`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/settings`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function putSettings(next: AppSettings): Promise<AppSettings> {
-  const r = await fetch(`${DAEMON_URL}/api/settings`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(next),
@@ -179,7 +235,7 @@ export async function putSettings(next: AppSettings): Promise<AppSettings> {
 }
 
 export async function getProviders(): Promise<ProviderConfig[]> {
-  const r = await fetch(`${DAEMON_URL}/api/providers`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/providers`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -188,7 +244,7 @@ export async function updateProvider(
   id: ProviderId,
   patch: Partial<Pick<ProviderConfig, "base_url" | "headers" | "enabled" | "display_name">>
 ): Promise<ProviderConfig> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/providers/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
@@ -198,7 +254,7 @@ export async function updateProvider(
 }
 
 export async function setProviderKey(id: ProviderId, apiKey: string): Promise<ProviderConfig> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/key`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/providers/${id}/key`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_key: apiKey }),
@@ -208,38 +264,69 @@ export async function setProviderKey(id: ProviderId, apiKey: string): Promise<Pr
 }
 
 export async function deleteProviderKey(id: ProviderId): Promise<ProviderConfig> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/key`, { method: "DELETE" });
+  const r = await apiFetch(`${DAEMON_URL}/api/providers/${id}/key`, { method: "DELETE" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function testProvider(id: ProviderId): Promise<TestConnectionResult> {
-  const r = await fetch(`${DAEMON_URL}/api/providers/${id}/test`, { method: "POST" });
+  const r = await apiFetch(`${DAEMON_URL}/api/providers/${id}/test`, { method: "POST" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function getModels(): Promise<ModelCatalogItem[]> {
-  const r = await fetch(`${DAEMON_URL}/api/models`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/models`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.json()).models ?? [];
 }
 
 export async function getUsage(): Promise<UsageSummary> {
-  const r = await fetch(`${DAEMON_URL}/api/usage`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/usage`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// --- S4-P1c Isolated Engagements ---
+export async function listEngagements(): Promise<{
+  active_engagement_id: string;
+  engagements: EngagementInfo[];
+}> {
+  const r = await apiFetch(`${DAEMON_URL}/api/engagements`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function createEngagement(
+  name: string,
+  description = ""
+): Promise<EngagementInfo> {
+  const r = await apiFetch(`${DAEMON_URL}/api/engagements`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description }),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function activateEngagement(id: string): Promise<EngagementInfo> {
+  const r = await apiFetch(`${DAEMON_URL}/api/engagements/${encodeURIComponent(id)}/activate`, {
+    method: "POST",
+  });
+  if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
 
 // --- L2 Projects ---
 export async function listProjects(): Promise<Project[]> {
-  const r = await fetch(`${DAEMON_URL}/api/projects`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/projects`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function createProject(name: string, rootPath: string): Promise<Project> {
-  const r = await fetch(`${DAEMON_URL}/api/projects`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, root_path: rootPath }),
@@ -273,7 +360,7 @@ export async function createConversation(input?: {
   model_id?: string;
   effort?: EffortLevel;
 }): Promise<Conversation> {
-  const r = await fetch(`${DAEMON_URL}/api/conversations`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/conversations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input ?? {}),
@@ -286,7 +373,7 @@ export async function patchConversation(
   id: string,
   patch: Partial<Pick<Conversation, "title" | "pinned" | "starred" | "archived" | "provider_id" | "model_id" | "effort">>
 ): Promise<Conversation> {
-  const r = await fetch(`${DAEMON_URL}/api/conversations/${id}`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/conversations/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
@@ -296,11 +383,11 @@ export async function patchConversation(
 }
 
 export async function deleteConversation(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/conversations/${id}`, { method: "DELETE" });
+  await apiFetch(`${DAEMON_URL}/api/conversations/${id}`, { method: "DELETE" });
 }
 
 export async function forkConversation(id: string): Promise<Conversation> {
-  const r = await fetch(`${DAEMON_URL}/api/conversations/${id}/fork`, { method: "POST" });
+  const r = await apiFetch(`${DAEMON_URL}/api/conversations/${id}/fork`, { method: "POST" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -322,14 +409,14 @@ export async function getTranscript(convId: string, full: boolean): Promise<Tran
 export async function compactConversation(
   convId: string
 ): Promise<{ compacted: boolean; message?: MessageRecord; reason?: string }> {
-  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/compact`, { method: "POST" });
+  const r = await apiFetch(`${DAEMON_URL}/api/conversations/${convId}/compact`, { method: "POST" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 // --- L2 Artifacts ---
 export async function listArtifacts(convId: string): Promise<ArtifactRecord[]> {
-  const r = await fetch(`${DAEMON_URL}/api/conversations/${convId}/artifacts`, { cache: "no-store" });
+  const r = await apiFetch(`${DAEMON_URL}/api/conversations/${convId}/artifacts`, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -341,7 +428,7 @@ export async function createArtifact(input: {
   content: string;
   request_feedback?: boolean;
 }): Promise<ArtifactRecord> {
-  const r = await fetch(`${DAEMON_URL}/api/artifacts`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/artifacts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -351,7 +438,7 @@ export async function createArtifact(input: {
 }
 
 export async function patchArtifactStatus(id: string, status: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/artifacts/${id}`, {
+  await apiFetch(`${DAEMON_URL}/api/artifacts/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
@@ -359,11 +446,11 @@ export async function patchArtifactStatus(id: string, status: string): Promise<v
 }
 
 export async function deleteArtifact(id: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/artifacts/${id}`, { method: "DELETE" });
+  await apiFetch(`${DAEMON_URL}/api/artifacts/${id}`, { method: "DELETE" });
 }
 
 export async function stopStream(sessionId: string): Promise<void> {
-  await fetch(`${DAEMON_URL}/api/chat/stop/${sessionId}`, { method: "POST" });
+  await apiFetch(`${DAEMON_URL}/api/chat/stop/${sessionId}`, { method: "POST" });
 }
 
 export interface StreamHandlers {
@@ -390,7 +477,7 @@ export async function streamChat(
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {
-  const r = await fetch(`${DAEMON_URL}/api/chat/stream`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

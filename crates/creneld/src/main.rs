@@ -22,8 +22,8 @@ use crenel_llm::{
     pricing, stream_chat, test_provider, ChatMessage, UnifiedChatRequest, UnifiedStreamEvent,
 };
 use crenel_storage::{
-    ArtifactRecord, AttachmentMeta, Conversation, ConversationPatch, CrenelStorage, MessageRecord,
-    Project, TranscriptEntry,
+    ArtifactRecord, AttachmentMeta, Conversation, ConversationPatch, CrenelStorage, EngagementInfo,
+    MessageRecord, Project, TranscriptEntry,
 };
 use crenel_audit::AuditLog;
 use crenel_policy::{default_rules, PermissionRule};
@@ -105,6 +105,13 @@ struct SetKeyReq {
 struct CreateProjectReq {
     name: String,
     root_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateEngagementReq {
+    name: String,
+    #[serde(default)]
+    description: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,6 +315,16 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         // L2 Projects
         .route("/api/projects", get(handle_list_projects).post(handle_create_project))
         .route("/api/projects/{id}", delete(handle_delete_project))
+        // S4-P1c Isolated Engagements
+        .route(
+            "/api/engagements",
+            get(handle_list_engagements).post(handle_create_engagement),
+        )
+        .route("/api/engagements/active", get(handle_active_engagement))
+        .route(
+            "/api/engagements/{id}/activate",
+            post(handle_activate_engagement),
+        )
         // L2 Conversations (FTS5 search, fork, compact, transcripts)
         .route(
             "/api/conversations",
@@ -580,6 +597,71 @@ async fn handle_create_project(
         .create_project(&req.name, &req.root_path)
         .map_err(internal_err)?;
     Ok((StatusCode::CREATED, Json(p)))
+}
+
+// --- S4-P1c Isolated Engagements ---
+
+async fn handle_list_engagements(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
+    let list = state.storage.list_engagements();
+    let active_id = state.storage.active_engagement_id();
+    Json(serde_json::json!({
+        "active_engagement_id": active_id,
+        "engagements": list,
+    }))
+}
+
+async fn handle_active_engagement(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<EngagementInfo>, StatusCode> {
+    state
+        .storage
+        .list_engagements()
+        .into_iter()
+        .find(|e| e.active)
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn handle_create_engagement(
+    State(state): State<Arc<DaemonState>>,
+    Json(req): Json<CreateEngagementReq>,
+) -> Result<(StatusCode, Json<EngagementInfo>), (StatusCode, String)> {
+    let default_scope = serde_json::to_string_pretty(&ScopePolicy::default()).ok();
+    let info = state
+        .storage
+        .create_engagement(&req.name, &req.description, default_scope.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let _ = state.audit.append(
+        "user",
+        "engagement_created",
+        &serde_json::json!({ "id": info.id, "name": info.name }),
+    );
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn handle_activate_engagement(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+) -> Result<Json<EngagementInfo>, (StatusCode, String)> {
+    let info = state
+        .storage
+        .switch_engagement(&id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let scope_path = PathBuf::from(&info.scope_path);
+    let next_scope = if scope_path.exists() {
+        ScopePolicy::load(&scope_path)
+    } else {
+        let s = ScopePolicy::default();
+        let _ = s.save(&scope_path);
+        s
+    };
+    *state.scope.lock().expect("scope lock") = next_scope;
+    let _ = state.audit.append(
+        "user",
+        "engagement_activated",
+        &serde_json::json!({ "id": info.id, "db_path": info.db_path }),
+    );
+    Ok(Json(info))
 }
 
 async fn handle_delete_project(
@@ -1172,10 +1254,19 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let vault = Arc::new(SecretVault::open(&paths.config_dir)?);
-    let storage = Arc::new(CrenelStorage::open(&paths.data_dir)?);
+    let seed_scope = paths.config_dir.join("scope.json");
+    let storage = Arc::new(CrenelStorage::open_with_engagements(
+        &paths.data_dir,
+        Some(&seed_scope),
+    )?);
     let audit = Arc::new(AuditLog::open(&paths.data_dir));
     let scheduler = Arc::new(SchedulerStore::open(&paths.config_dir));
-    let scope = Arc::new(Mutex::new(ScopePolicy::load(&paths.config_dir.join("scope.json"))));
+    let active_scope_path = storage
+        .active_engagement_dir()
+        .map(|d| d.join("scope.json"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| seed_scope.clone());
+    let scope = Arc::new(Mutex::new(ScopePolicy::load(&active_scope_path)));
     let fabric_url = std::env::var("CRENEL_FABRIC_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:47822".into());
     let settings = Arc::new(Mutex::new(load_or_default_settings(&paths)));
@@ -1272,6 +1363,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/conversations")
                     .header("content-type", "application/json")
+                    .header("x-crenel-csrf-token", "test-csrf")
                     .body(Body::from(r#"{"title":"L2 Thread"}"#))
                     .unwrap(),
             )
@@ -1289,6 +1381,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/artifacts")
                     .header("content-type", "application/json")
+                    .header("x-crenel-csrf-token", "test-csrf")
                     .body(Body::from(format!(
                         r#"{{"conv_id":"{}","title":"Spec","kind":"markdown","content":"hello"}}"#,
                         conv.id
@@ -1298,6 +1391,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(art_resp.status(), StatusCode::CREATED);
+
+        let _ = fs::remove_dir_all(state.paths.config_dir.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn csrf_is_enforced_by_default_and_blocks_missing_token() {
+        let state = test_state();
+        let app = build_router(state.clone());
+
+        let missing = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/conversations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"title":"Blocked"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::FORBIDDEN);
+
+        let wrong = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/conversations")
+                    .header("content-type", "application/json")
+                    .header("x-crenel-csrf-token", "wrong-token")
+                    .body(Body::from(r#"{"title":"Blocked"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
 
         let _ = fs::remove_dir_all(state.paths.config_dir.parent().unwrap());
     }
@@ -1355,6 +1484,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/s2/browser/launch")
                     .header("content-type", "application/json")
+                    .header("x-crenel-csrf-token", "test-csrf")
                     .body(Body::from(r#"{"url":"file:///etc/passwd"}"#))
                     .unwrap(),
             )
@@ -1368,6 +1498,7 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/s2/repeater/send")
                     .header("content-type", "application/json")
+                    .header("x-crenel-csrf-token", "test-csrf")
                     .body(Body::from(r#"{"scheme":"https","host":"evil.example.com","raw_request":"GET / HTTP/1.1\r\nHost: evil.example.com\r\n\r\n"}"#))
                     .unwrap(),
             )

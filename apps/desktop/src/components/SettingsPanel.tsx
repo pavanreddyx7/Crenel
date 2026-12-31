@@ -14,13 +14,17 @@ import {
   Keyboard,
 } from "lucide-react";
 import {
+  activateEngagement,
+  createEngagement,
   DAEMON_URL,
   deleteProviderKey,
+  listEngagements,
   setProviderKey,
   testProvider,
   updateProvider,
   type AppSettings,
   type EffortLevel,
+  type EngagementInfo,
   type ProviderConfig,
   type ProviderId,
   type UsageSummary,
@@ -55,12 +59,24 @@ export function SettingsPanel({
   const [posture, setPosture] = React.useState<{
     loopback_only: boolean;
     csrf_required: boolean;
+    active_engagement?: string;
+    engagement_isolation?: boolean;
     catalog_integrity_valid: boolean;
     catalog_verified_files: number;
     catalog_total_files: number;
     audit_chain_valid: boolean;
     isolation_runtimes?: { online?: boolean; preferred?: string; bwrap?: boolean; podman?: boolean; docker?: boolean };
   } | null>(null);
+  const [engagements, setEngagements] = React.useState<EngagementInfo[]>([]);
+  const [newEngName, setNewEngName] = React.useState("");
+  const [newEngDesc, setNewEngDesc] = React.useState("");
+  const [engErr, setEngErr] = React.useState<string | null>(null);
+
+  const refreshEngagements = React.useCallback(() => {
+    void listEngagements()
+      .then((d) => setEngagements(d.engagements))
+      .catch(() => {});
+  }, []);
 
   React.useEffect(() => {
     void fetch(`${DAEMON_URL}/api/diagnostics`, { cache: "no-store" })
@@ -71,7 +87,8 @@ export function SettingsPanel({
       .then((r) => r.json())
       .then(setPosture)
       .catch(() => {});
-  }, []);
+    refreshEngagements();
+  }, [refreshEngagements]);
 
   const startEdit = (p: ProviderConfig) => {
     setEditingId(p.id);
@@ -425,6 +442,137 @@ export function SettingsPanel({
           </div>
         </section>
 
+        {/* S4-P1c Isolated Engagements */}
+        <section
+          className="space-y-3 rounded-xl p-5"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            border: "1px solid var(--border-subtle)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[14px] font-semibold">
+              <Lock className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <span>Isolated Engagements (Per-Client DB & Scope)</span>
+            </div>
+            <span
+              className="rounded-full px-2 py-0.5 font-mono text-[10.5px]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--status-ok)",
+              }}
+            >
+              physical isolation
+            </span>
+          </div>
+          <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            Each engagement uses its own separate <code>crenel.db</code>, <code>conversations/</code>,{" "}
+            <code>evidence/</code>, and <code>scope.json</code> so client data never mixes.
+          </p>
+
+          <div className="space-y-1.5">
+            {engagements.map((eng) => (
+              <div
+                key={eng.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  border: `1px solid ${eng.active ? "var(--accent)" : "var(--border-subtle)"}`,
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-[12.5px] font-semibold">
+                    <span>{eng.name}</span>
+                    <span className="font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                      {eng.id}
+                    </span>
+                    {eng.active && (
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                        style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                      >
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  {eng.description && (
+                    <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {eng.description}
+                    </div>
+                  )}
+                </div>
+                {!eng.active && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEngErr(null);
+                      void activateEngagement(eng.id)
+                        .then(() => {
+                          refreshEngagements();
+                          onProvidersChanged();
+                        })
+                        .catch((e) => setEngErr(String(e)));
+                    }}
+                    className="rounded-md px-2.5 py-1 text-[11.5px] font-semibold text-white"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    Switch
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <input
+              value={newEngName}
+              onChange={(e) => setNewEngName(e.target.value)}
+              placeholder="New engagement name (e.g. Client Acme)"
+              className="min-w-[180px] flex-1 rounded-lg px-2.5 py-1.5 text-[12px] outline-none"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            />
+            <input
+              value={newEngDesc}
+              onChange={(e) => setNewEngDesc(e.target.value)}
+              placeholder="Description (optional)"
+              className="min-w-[160px] flex-1 rounded-lg px-2.5 py-1.5 text-[12px] outline-none"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                border: "1px solid var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!newEngName.trim()) return;
+                setEngErr(null);
+                void createEngagement(newEngName.trim(), newEngDesc.trim())
+                  .then(() => {
+                    setNewEngName("");
+                    setNewEngDesc("");
+                    refreshEngagements();
+                  })
+                  .catch((e) => setEngErr(String(e)));
+              }}
+              className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-white"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              + Create
+            </button>
+          </div>
+          {engErr && (
+            <div className="text-[11.5px]" style={{ color: "var(--status-err)" }}>
+              {engErr}
+            </div>
+          )}
+        </section>
+
         {/* Usage & Budgets */}
         <section
           className="space-y-3 rounded-xl p-5"
@@ -509,9 +657,14 @@ export function SettingsPanel({
                 <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.catalog_integrity_valid ? "var(--status-ok)" : "var(--status-warn)" }}>
                   {posture.catalog_integrity_valid ? "✓" : "!"} catalog_sha256 ({posture.catalog_verified_files}/{posture.catalog_total_files})
                 </span>
-                <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.csrf_required ? "var(--status-ok)" : "var(--text-muted)" }}>
-                  {posture.csrf_required ? "✓ csrf_strict" : "○ csrf_optional (CRENEL_REQUIRE_CSRF=1)"}
+                <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.csrf_required ? "var(--status-ok)" : "var(--status-warn)" }}>
+                  {posture.csrf_required ? "✓ csrf_strict (default-on)" : "○ csrf_disabled (CRENEL_REQUIRE_CSRF=0)"}
                 </span>
+                {posture.active_engagement && (
+                  <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", color: posture.engagement_isolation ? "var(--status-ok)" : "var(--text-muted)" }}>
+                    {posture.engagement_isolation ? "✓" : "○"} engagement: {posture.active_engagement}
+                  </span>
+                )}
                 {posture.isolation_runtimes?.preferred && (
                   <span className="rounded-full px-2.5 py-0.5 font-mono text-[10.5px]" style={{ backgroundColor: "var(--accent-soft)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}>
                     isolation: {posture.isolation_runtimes.preferred}

@@ -57,8 +57,8 @@ fn sha256_hex(data: &[u8]) -> String {
 
 impl CrenelStorage {
     fn evidence_dir(&self) -> PathBuf {
-        self.transcripts_root
-            .parent()
+        let root = self.transcripts_root.lock().expect("transcripts lock");
+        root.parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("evidence")
     }
