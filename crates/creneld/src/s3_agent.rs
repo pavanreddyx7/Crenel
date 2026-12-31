@@ -776,7 +776,7 @@ pub fn routes() -> Router<Arc<DaemonState>> {
 }
 
 async fn handle_csrf_info(State(state): State<Arc<DaemonState>>) -> Json<serde_json::Value> {
-    let required = std::env::var("CRENEL_REQUIRE_CSRF").map(|v| v == "1").unwrap_or(false);
+    let required = crate::s3_hardening::csrf_is_required();
     Json(serde_json::json!({
         "header": "x-crenel-csrf-token",
         "required": required,

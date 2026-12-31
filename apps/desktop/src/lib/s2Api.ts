@@ -1,3 +1,5 @@
+import { apiFetch } from "./api";
+
 const BASE = import.meta.env.VITE_DAEMON_URL ?? "http://127.0.0.1:47821";
 
 export type RiskTier = "passive" | "active_safe" | "intrusive" | "exploit_verify";
@@ -94,7 +96,7 @@ export interface ToolJob {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await apiFetch(`${BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",

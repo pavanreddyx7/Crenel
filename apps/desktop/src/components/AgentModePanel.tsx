@@ -1,6 +1,6 @@
 import React from "react";
 import { X, Bot, Play, Square, ShieldAlert, ShieldCheck, CheckCircle2, Wrench, Users } from "lucide-react";
-import type { ProviderId } from "../lib/api";
+import { apiFetch, type ProviderId } from "../lib/api";
 
 const BASE =
   import.meta.env.VITE_CRENEL_DAEMON_URL ??
@@ -196,7 +196,7 @@ export function AgentModePanel({
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const res = await fetch(`${BASE}/api/s3/agent/run`, {
+      const res = await apiFetch(`${BASE}/api/s3/agent/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: ac.signal,
@@ -227,7 +227,7 @@ export function AgentModePanel({
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const res = await fetch(`${BASE}/api/s3/agent/runs/${encodeURIComponent(hitl.run_id)}/resume`, {
+      const res = await apiFetch(`${BASE}/api/s3/agent/runs/${encodeURIComponent(hitl.run_id)}/resume`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: ac.signal,
@@ -252,7 +252,7 @@ export function AgentModePanel({
     const ac = new AbortController();
     abortRef.current = ac;
     try {
-      const res = await fetch(`${BASE}/api/s3/agent/orchestrate`, {
+      const res = await apiFetch(`${BASE}/api/s3/agent/orchestrate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: ac.signal,

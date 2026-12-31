@@ -1,4 +1,4 @@
-import { DAEMON_URL } from "./api";
+import { apiFetch, DAEMON_URL } from "./api";
 
 export const WS_DAEMON_URL = DAEMON_URL.replace(/^http/, "ws");
 
@@ -69,7 +69,7 @@ export async function readFile(root: string, path: string): Promise<{ path: stri
 }
 
 export async function writeFile(root: string, path: string, content: string): Promise<void> {
-  const r = await fetch(`${DAEMON_URL}/api/files/write`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/files/write`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ root, path, content }),
@@ -91,7 +91,7 @@ export async function fetchGitDiff(root: string, path?: string): Promise<string>
 }
 
 export async function revertGitFile(root: string, path: string): Promise<void> {
-  const r = await fetch(`${DAEMON_URL}/api/git/revert`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/git/revert`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ root, path }),
@@ -106,7 +106,7 @@ export async function fetchApprovals(): Promise<PendingApproval[]> {
 }
 
 export async function decideApproval(id: string, decision: "approve" | "deny"): Promise<{ approval: PendingApproval; exec?: ExecResult }> {
-  const r = await fetch(`${DAEMON_URL}/api/approvals/${id}/decide`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/approvals/${id}/decide`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decision }),
@@ -116,7 +116,7 @@ export async function decideApproval(id: string, decision: "approve" | "deny"): 
 }
 
 export async function execCommand(command: string, cwd: string, sandbox: boolean): Promise<ExecResult> {
-  const r = await fetch(`${DAEMON_URL}/api/terminal/exec`, {
+  const r = await apiFetch(`${DAEMON_URL}/api/terminal/exec`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ command, cwd, sandbox }),
